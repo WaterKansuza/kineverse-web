@@ -140,13 +140,17 @@ class JsFallbackPipeline {
       y: (flat[13] + flat[25]) * 0.5,
       z: (flat[14] + flat[26]) * 0.5,
     };
+    const rawPtr =
+      this.current === "PINCH"
+        ? pinchRaw
+        : { x: flat[24], y: flat[25], z: flat[26] };
     const cur = this.xPrev
       ? {
-          x: 0.45 * pinchRaw.x + 0.55 * this.xPrev.x,
-          y: 0.45 * pinchRaw.y + 0.55 * this.xPrev.y,
-          z: 0.45 * pinchRaw.z + 0.55 * this.xPrev.z,
+          x: 0.28 * rawPtr.x + 0.72 * this.xPrev.x,
+          y: 0.28 * rawPtr.y + 0.72 * this.xPrev.y,
+          z: 0.28 * rawPtr.z + 0.72 * this.xPrev.z,
         }
-      : pinchRaw;
+      : rawPtr;
     this.xPrev = cur;
 
     if (this.current === "PINCH" && this.grabFired && label === "PINCH") {
@@ -174,14 +178,17 @@ class JsFallbackPipeline {
       this.anchor = null;
     }
 
-    const ptr = this.current === "PINCH" ? [cur.x, cur.y, cur.z] : [flat[24], flat[25], flat[26]];
+    const ptr = [cur.x, cur.y, cur.z];
     return { gesture: this.current, raw: label, confidence: conf, state: this.state, pointer: ptr, events };
   }
 
   onHandLost(tSec) {
     if (this.state === "NO_HAND") return { gesture: "NO_HAND", raw: "NO_HAND", confidence: 0, state: "NO_HAND", pointer: null, events: [] };
     this.lost += 1;
-    if (this.lost < 8) return { gesture: this.current, raw: "NO_HAND", confidence: 0, state: this.state, pointer: null, events: [] };
+    if (this.lost < 8) {
+      const ptr = this.xPrev ? [this.xPrev.x, this.xPrev.y, this.xPrev.z] : null;
+      return { gesture: this.current, raw: "NO_HAND", confidence: 0, state: this.state, pointer: ptr, events: [] };
+    }
     const events = [];
     if (this.current === "PINCH") events.push({ action: "RELEASE", gesture: "TRACKING_LOST", confidence: 1, reason: "tracking_lost" });
     this.grabFired = false;

@@ -143,7 +143,7 @@ function updateStageUi(st) {
 
 function updateHandCursor(pointer, isGrab) {
   const cursor = $("hand-cursor");
-  if (!pointer || appState.source === "mouse") {
+  if (!pointer || appState.source === "mouse" || appState.unityActive) {
     cursor.style.display = "none";
     return;
   }
@@ -155,7 +155,11 @@ function updateHandCursor(pointer, isGrab) {
 
 function dispatchTo3D(ev) {
   if (appState.unityActive) {
-    if (ev.action !== "POINTER") appState.unityBridge.sendCommand(ev);
+    if (ev.action === "POINTER" && ev.position) {
+      appState.unityBridge.sendPointer(ev.position.x, ev.position.y);
+      return;
+    }
+    appState.unityBridge.sendCommand(ev);
     return;
   }
   if (ev.action === "POINTER" && ev.position) {

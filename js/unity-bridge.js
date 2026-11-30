@@ -9,6 +9,10 @@ export class UnityHostBridge {
   constructor({ onReady, onState }) {
     this.instance = null;
     this.ready = false;
+    this.canvasEl = null;
+    this._wasPointerLocked = false;
+    this._ignoreNextUnlock = false;
+    this._lastSentPtr = null;
     this.onReady = onReady;
     this.onState = onState;
 
@@ -23,9 +27,19 @@ export class UnityHostBridge {
         } catch {}
       },
     };
+
+    document.addEventListener("pointerlockchange", () => {
+      const isLocked = Boolean(this.canvasEl && document.pointerLockElement === this.canvasEl);
+      if (this._wasPointerLocked && !isLocked && this.instance && !this._ignoreNextUnlock) {
+        this.instance.SendMessage("KineverseBridge", "OnWebPointerLockLost", "");
+      }
+      this._ignoreNextUnlock = false;
+      this._wasPointerLocked = isLocked;
+    });
   }
 
   async tryBoot(canvasEl, onProgress) {
+    this.canvasEl = canvasEl;
     try {
       const resp = await fetch("./unity-build/manifest.json", { cache: "no-store" });
       if (!resp.ok) return false;
@@ -47,7 +61,23 @@ export class UnityHostBridge {
 
   setControlMode(source) {
     if (!this.instance) return;
+    if (source !== "mouse" && this.canvasEl && document.pointerLockElement === this.canvasEl) {
+      this._ignoreNextUnlock = true;
+    }
+    this._lastSentPtr = null;
     this.instance.SendMessage("KineverseBridge", "OnWebControlMode", source);
+  }
+
+  sendPointer(x, y) {
+    if (!this.instance || !this.ready) return;
+    if (
+      this._lastSentPtr &&
+      Math.hypot(x - this._lastSentPtr[0], y - this._lastSentPtr[1]) < 0.0015
+    ) {
+      return;
+    }
+    this._lastSentPtr = [x, y];
+    this.instance.SendMessage("KineverseBridge", "OnWebPointer", `${x.toFixed(4)},${y.toFixed(4)}`);
   }
 
   sendCommand(ev) {

@@ -29,7 +29,8 @@ export class CameraHandController {
     this.syntheticMode = false;
     this.rafId = 0;
     this.lastDetectMs = 0;
-    this.detectIntervalMs = 40; // ~25 FPS để nhường GPU cho WebGL 3D
+    this.lastVideoTime = -1;
+    this.detectIntervalMs = 33; // ~30 FPS mượt mà mà vẫn nhường GPU cho WebGL 3D
     this.flatBuf = new Float32Array(63);
   }
 
@@ -116,6 +117,7 @@ export class CameraHandController {
   stop() {
     this.running = false;
     this.syntheticMode = false;
+    this.lastVideoTime = -1;
     if (this.rafId) cancelAnimationFrame(this.rafId);
     if (this.stream) {
       for (const track of this.stream.getTracks()) track.stop();
@@ -130,8 +132,10 @@ export class CameraHandController {
       if (!this.running || this.syntheticMode) return;
       this.rafId = requestAnimationFrame(tick);
       if (this.videoEl.readyState < 2) return;
+      if (this.videoEl.currentTime === this.lastVideoTime) return;
       if (nowMs - this.lastDetectMs < this.detectIntervalMs) return;
       this.lastDetectMs = nowMs;
+      this.lastVideoTime = this.videoEl.currentTime;
 
       const tSec = nowMs / 1000;
       const detected = this.landmarker.detectForVideo(this.videoEl, Math.round(nowMs));
