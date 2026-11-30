@@ -1,0 +1,13 @@
+{
+  "loaderUrl": "./unity-build/Build/unity-build.loader.js",
+  "config": {
+    "arguments": [],
+    "dataUrl": "./unity-build/Build/unity-build.data.br",
+    "frameworkUrl": "./unity-build/Build/unity-build.framework.js.br",
+    "codeUrl": "./unity-build/Build/unity-build.wasm.br",
+    "streamingAssetsUrl": "./unity-build/StreamingAssets",
+    "companyName": "DefaultCompany",
+    "productName": "Lap NCKH",
+    "productVersion": "0.1.0"
+  }
+}
