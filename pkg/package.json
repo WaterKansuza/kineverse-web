@@ -1,0 +1,16 @@
+{
+  "name": "rust-kineverse",
+  "type": "module",
+  "description": "High-performance gesture recognition and spatial math core for Kineverse AI",
+  "version": "0.1.0",
+  "files": [
+    "kineverse_core_bg.wasm",
+    "kineverse_core.js",
+    "kineverse_core.d.ts"
+  ],
+  "main": "kineverse_core.js",
+  "types": "kineverse_core.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}
