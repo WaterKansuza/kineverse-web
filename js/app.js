@@ -1,3 +1,5 @@
+import { bindFullscreen } from "./fullscreen.js";
+import { createPartsMouse, extendLeftReach } from "./synthetic-mouse.js";
 import { createGestureCore } from "./gesture-core.js";
 import { CameraHandController } from "./camera-hand.js";
 import { GloveController } from "./glove-serial.js";
@@ -14,6 +16,7 @@ const appState = {
   gloveCtrl: null,
   scene3d: null,
   unityBridge: null,
+  partsMouse: null,
   computeSamplesUs: [],
   snapped: 0,
   total: 6,
@@ -25,15 +28,112 @@ const GUIDES = {
   glove: "<strong>Găng tay ESP32:</strong> Kết nối USB Serial 115200 hoặc dùng giả lập / thanh trượt 5 ngón để thử chọn, nhấc & xoay chi tiết.",
 };
 
+const dwellRing = document.createElement("div");
+dwellRing.className = "parts-dwell-ring";
+dwellRing.hidden = true;
+dwellRing.setAttribute("aria-hidden", "true");
+
+let dwellTarget = null;
+let dwellStarted = 0;
+let dwellFired = false;
+let partsKeyPending = false;
+
+function updatePartsDwell(pointer, canvasPointer = pointer) {
+  if (!appState.unityActive || !appState.partsMouse) {
+    dwellRing.hidden = true;
+    return false;
+  }
+  const point = pointer && document.body.classList.contains("unity-expanded")
+    ? appState.partsMouse.pointAt(pointer)
+    : null;
+  const x = point?.x ?? pointer?.[0] * window.innerWidth;
+  const y = point?.y ?? pointer?.[1] * window.innerHeight;
+  const button = pointer && document.elementFromPoint(x, y)
+    ?.closest("#parts-toggle:enabled, #parts-list button:enabled");
+  const now = performance.now();
+  if (button !== dwellTarget) {
+    dwellTarget = button;
+    dwellStarted = now;
+    dwellFired = false;
+  }
+  dwellRing.hidden = !pointer;
+  if (!pointer) return false;
+  dwellRing.classList.toggle("is-dwelling", Boolean(button));
+  const progress = button ? Math.min(1, (now - dwellStarted) / 800) : 0;
+  const cursor = button ? { x, y } : appState.partsMouse.pointAt(canvasPointer);
+  dwellRing.style.left = `${cursor.x}px`;
+  dwellRing.style.top = `${cursor.y}px`;
+  dwellRing.style.setProperty("--progress", `${progress * 360}deg`);
+  if (progress === 1 && !dwellFired) {
+    dwellFired = true;
+    button.click();
+  }
+  return Boolean(button);
+}
+
+async function toggleUnityParts() {
+  if (partsKeyPending || !appState.partsMouse) return;
+  partsKeyPending = true;
+  appState.partsMouse.toggle();
+  $("unity-canvas").focus({ preventScroll: true });
+  const key = { key: "p", code: "KeyP", keyCode: 80, which: 80, bubbles: true };
+  window.dispatchEvent(new KeyboardEvent("keydown", key));
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  window.dispatchEvent(new KeyboardEvent("keyup", key));
+  partsKeyPending = false;
+}
+
+function bindParts() {
+  const toggle = $("parts-toggle");
+  const list = $("parts-list");
+  toggle.onclick = () => {
+    list.hidden = !list.hidden;
+    toggle.setAttribute("aria-expanded", String(!list.hidden));
+    void toggleUnityParts();
+  };
+
+  const labels = [
+    "Mat cau 1", "Mat cau 2", "Mat cau 3", "Mat cau 4",
+    "Tru cau", "Dau rong", "Than rong", "Duoi rong",
+  ];
+  list.replaceChildren();
+  labels.forEach((label, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn";
+    button.textContent = `${index + 1}. ${label}`;
+    button.onclick = () => {
+      appState.unityBridge.instance.SendMessage("Part Tray", "PlaceAtCentre", index);
+      appState.partsMouse?.close();
+      $("unity-canvas").focus({ preventScroll: true });
+    };
+    list.append(button);
+  });
+  toggle.disabled = false;
+}
+
 async function init() {
+  const unityCanvas = $("unity-canvas");
+  const sceneHost = $("scene-host");
+  $("unity-frame").append(dwellRing);
+  appState.partsMouse = createPartsMouse(unityCanvas);
+
+  bindFullscreen({
+    frame: $("unity-frame"),
+    canvas: unityCanvas,
+    button: $("unity-fullscreen"),
+    preview: $("cam-preview"),
+    onResize: () => {
+      appState.partsMouse?.cancel();
+      updatePartsDwell(null);
+    },
+  });
+
   appState.gestureCore = await createGestureCore();
   const pillWasm = $("pill-wasm");
   pillWasm.textContent =
     appState.gestureCore.backend === "rust-wasm" ? "Core: Rust WASM" : "Core: JS Fallback";
   pillWasm.classList.toggle("ok", appState.gestureCore.backend === "rust-wasm");
-
-  const unityCanvas = $("unity-canvas");
-  const sceneHost = $("scene-host");
 
   appState.unityBridge = new UnityHostBridge({
     onReady: () => {
@@ -61,10 +161,14 @@ async function init() {
     appState.unityActive = true;
     unityCanvas.classList.remove("hidden");
     sceneHost.classList.add("hidden");
+    $("unity-fullscreen").classList.remove("hidden");
+    $("overlay-top")?.classList.add("with-fullscreen");
+    $("panel-parts")?.classList.remove("hidden");
     $("pill-3d").textContent = "3D: Unity WebGL";
     updateStageUi({ id: "environment", status: "ready", progress: 100 });
     if ($("st-bridge").textContent === "Chờ") $("st-bridge").textContent = "Tích hợp sẵn";
     if ($("st-dragon").textContent === "Chờ") $("st-dragon").textContent = "Tích hợp sẵn";
+    bindParts();
   } else {
     $("pill-3d").textContent = "3D: Three.js Progressive";
     appState.scene3d = new DragonScene3D(sceneHost, {
@@ -96,17 +200,43 @@ async function init() {
         $("cam-us").textContent = `${res.elapsedUs.toFixed(1)} µs`;
       }
       updateHandCursor(res.pointer, res.gesture === "PINCH");
-      if (appState.source === "camera") {
-        if (res.pointer) {
-          dispatchTo3D({
-            source: "camera",
-            action: "POINTER",
-            position: { x: res.pointer[0], y: res.pointer[1], z: res.pointer[2] || 0 },
-          });
+      if (appState.source !== "camera") return;
+
+      if (appState.unityActive) {
+        const pointer = res.raw === "NO_HAND" ? null : res.pointer;
+        const trayPointer = extendLeftReach(pointer);
+        const tray = appState.partsMouse.update(res, trayPointer);
+        if (tray.consumed) {
+          updatePartsDwell(null);
+          if (tray.point) {
+            dwellRing.hidden = false;
+            dwellRing.classList.add("is-dwelling");
+            dwellRing.style.left = `${tray.point.x}px`;
+            dwellRing.style.top = `${tray.point.y}px`;
+            dwellRing.style.setProperty("--progress", `${tray.progress * 360}deg`);
+          }
+          return;
+        }
+        const overParts = updatePartsDwell(pointer, trayPointer);
+        if (trayPointer && !overParts) {
+          appState.unityBridge.sendPointer(trayPointer[0], trayPointer[1]);
         }
         for (const ev of res.events || []) {
-          dispatchTo3D({ source: "camera", ...ev });
+          if (overParts && ev.action !== "RELEASE" && ev.action !== "CANCEL") continue;
+          appState.unityBridge.sendCommand({ source: "camera", ...ev });
         }
+        return;
+      }
+
+      if (res.pointer) {
+        dispatchTo3D({
+          source: "camera",
+          action: "POINTER",
+          position: { x: res.pointer[0], y: res.pointer[1], z: res.pointer[2] || 0 },
+        });
+      }
+      for (const ev of res.events || []) {
+        dispatchTo3D({ source: "camera", ...ev });
       }
     },
   });
@@ -170,7 +300,18 @@ function dispatchTo3D(ev) {
 }
 
 function setSource(src) {
+  if (src !== "mouse" && src !== "camera" && src !== "glove") return;
+  if (appState.source === "camera" && src !== "camera") {
+    if (appState.unityActive) {
+      appState.unityBridge.sendCommand({ source: "camera", action: "RELEASE" });
+    }
+    appState.partsMouse?.cancel();
+    appState.cameraCtrl?.stop();
+    updatePartsDwell(null);
+    $("cam-status").textContent = "Đã tắt camera";
+  }
   appState.source = src;
+  document.body.classList.toggle("unity-camera-mode", src === "camera");
   document.querySelectorAll(".mode-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.source === src);
   });
@@ -207,19 +348,28 @@ function bindUiEvents() {
   });
 
   $("btn-cam-start").addEventListener("click", async () => {
+    if (!appState.cameraCtrl) return;
     setSource("camera");
+    $("btn-cam-start").disabled = true;
     try {
       await appState.cameraCtrl.startWebcam();
+      if (appState.source !== "camera") appState.cameraCtrl.stop();
     } catch (err) {
+      setSource("mouse");
       $("cam-status").textContent = "Lỗi camera: " + err.message;
+    } finally {
+      $("btn-cam-start").disabled = false;
     }
   });
   $("btn-cam-demo").addEventListener("click", () => {
+    if (!appState.cameraCtrl) return;
     setSource("camera");
     appState.cameraCtrl.startSyntheticDemo();
   });
   $("btn-cam-stop").addEventListener("click", () => {
-    appState.cameraCtrl.stop();
+    appState.cameraCtrl?.stop();
+    appState.partsMouse?.cancel();
+    updatePartsDwell(null);
     $("cam-status").textContent = "Đã dừng";
     updateHandCursor(null, false);
   });
@@ -290,6 +440,16 @@ function bindUiEvents() {
     a.click();
     URL.revokeObjectURL(url);
   });
+
+  window.addEventListener("keydown", (e) => {
+    if (appState.unityActive && !e.repeat && e.isTrusted && e.code === "KeyP") {
+      appState.partsMouse?.toggle();
+    }
+    if (e.ctrlKey && e.altKey && e.code === "KeyM") {
+      e.preventDefault();
+      setSource("mouse");
+    }
+  }, true);
 
   window.addEventListener("keydown", (e) => {
     if (e.target.tagName === "INPUT") return;

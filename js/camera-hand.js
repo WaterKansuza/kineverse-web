@@ -37,9 +37,9 @@ export class CameraHandController {
   async ensureModel() {
     if (this.landmarker) return;
     this.onStatus?.("Đang tải MediaPipe HandLandmarker...");
-    const vision = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/vision_bundle.mjs");
+    const vision = await import("../vendor/mediapipe/vision_bundle.mjs");
     const fileset = await vision.FilesetResolver.forVisionTasks(
-      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm"
+      "./vendor/mediapipe/wasm"
     );
     this.landmarker = await vision.HandLandmarker.createFromOptions(fileset, {
       baseOptions: {
@@ -55,13 +55,30 @@ export class CameraHandController {
 
   async startWebcam() {
     this.stop();
+    const requestId = this.requestId;
     this.syntheticMode = false;
     await this.ensureModel();
+    if (requestId !== this.requestId) return;
     this.onStatus?.("Đang mở Webcam...");
-    this.stream = await navigator.mediaDevices.getUserMedia({
+    let timeout;
+    const request = navigator.mediaDevices.getUserMedia({
       video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
       audio: false,
+    }).then(stream => {
+      if (requestId !== this.requestId) {
+        stream.getTracks().forEach(track => track.stop());
+        throw new Error("Da huy yeu cau camera");
+      }
+      return stream;
     });
+    try {
+      this.stream = await Promise.race([request, new Promise((_, reject) => {
+        timeout = setTimeout(() => {
+          this.requestId++;
+          reject(new Error("Webcam timeout (15s). Hay cho phep Camera trong trinh duyet."));
+        }, 15000);
+      })]);
+    } finally { clearTimeout(timeout); }
     this.videoEl.srcObject = this.stream;
     await this.videoEl.play();
     this.core.reset();
@@ -115,6 +132,7 @@ export class CameraHandController {
   }
 
   stop() {
+    this.requestId = (this.requestId || 0) + 1;
     this.running = false;
     this.syntheticMode = false;
     this.lastVideoTime = -1;

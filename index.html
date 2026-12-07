@@ -32,12 +32,13 @@
   </header>
 
   <main class="layout">
-    <section class="viewport-wrap">
+    <section class="viewport-wrap" id="unity-frame">
       <div id="scene-host"></div>
-      <canvas id="unity-canvas" class="hidden"></canvas>
+      <canvas id="unity-canvas" class="hidden" tabindex="0"></canvas>
+      <button id="unity-fullscreen" class="btn hidden" type="button" aria-pressed="false" title="Ctrl+M">Toàn màn hình</button>
       <div id="hand-cursor"></div>
 
-      <div class="overlay-top">
+      <div class="overlay-top" id="overlay-top">
         <div class="hud-card stages">
           <div style="font-weight:600;margin-bottom:2px;">Progressive 3D Loader</div>
           <div class="stage-row"><span>1. Địa hình Lab</span><b id="st-environment">Đang tải</b></div>
@@ -76,6 +77,7 @@
             <small>Phím 3</small>
           </button>
         </div>
+        <div style="margin-top:6px;font-size:11px;color:var(--muted);">Về chuột nhanh: <b>Ctrl+Alt+M</b> · Toàn màn hình Unity: <b>Ctrl+M</b></div>
       </div>
 
       <!-- Panel Chuột -->
@@ -89,6 +91,16 @@
         <div class="kv"><span>Di chuyển góc nhìn</span><b>WASD / Chuột phải</b></div>
         <div class="kv"><span>Kéo ghép chi tiết</span><b>Giữ chuột trái</b></div>
         <div class="kv"><span>Độ hít lắp ghép</span><b>Tự động (Snap)</b></div>
+      </div>
+
+      <!-- Panel Unity Parts -->
+      <div class="panel hidden" id="panel-parts">
+        <h3>Khay chi tiết (Unity Parts)</h3>
+        <button type="button" class="btn" id="parts-toggle" aria-expanded="false" aria-controls="parts-list" disabled>Parts</button>
+        <div id="parts-list" hidden style="margin-top: 8px;"></div>
+        <p style="margin:8px 0 0;font-size:11px;color:var(--muted);line-height:1.45;">
+          Chọn khối để đặt giữa sân. Khi dùng camera, giữ con trỏ trên nút 0,8 giây hoặc chụm ngón cái và ngón trỏ trên tab Parts cạnh trái để mở khay và kéo khối.
+        </p>
       </div>
 
       <!-- Panel Camera AI -->

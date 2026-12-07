@@ -105,6 +105,10 @@ html, body {
   gap: 10px;
 }
 
+.overlay-top.with-fullscreen {
+  right: 136px;
+}
+
 .hud-card {
   pointer-events: auto;
   background: rgba(15, 23, 42, 0.82);
@@ -310,3 +314,72 @@ button.btn:hover { filter: brightness(1.1); }
   .layout { grid-template-columns: 1fr; grid-template-rows: 58vh 1fr; height: auto; }
   .sidebar { border-left: none; border-top: 1px solid var(--border); }
 }
+
+.parts-dwell-ring {
+  position: fixed;
+  width: 28px;
+  height: 28px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: conic-gradient(#38bdf8 var(--progress, 0deg), #334155 0);
+  mask-image: radial-gradient(transparent 55%, black 58%);
+  pointer-events: none;
+  z-index: 999;
+}
+
+.parts-dwell-ring:not(.is-dwelling) {
+  width: 8px;
+  height: 8px;
+  background: #38bdf8;
+  mask-image: none;
+}
+
+#parts-list:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#unity-fullscreen {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  opacity: .8;
+}
+
+body.unity-expanded { overflow: hidden; background: #000; }
+.unity-expanded .topbar,
+.unity-expanded .sidebar,
+.unity-expanded .overlay-top,
+.unity-expanded .overlay-bottom { display: none; }
+
+.unity-expanded #unity-frame {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  width: 100vw;
+  height: 100vh;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: #000;
+  z-index: 100;
+}
+
+.unity-expanded #unity-canvas { min-height: 0; outline: 0; }
+
+.unity-expanded #cam-preview {
+  display: none;
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  max-width: min(180px, 24vw);
+  height: auto;
+  pointer-events: none;
+}
+
+.unity-expanded.unity-camera-mode #cam-preview { display: block; }
