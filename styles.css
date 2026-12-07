@@ -383,3 +383,61 @@ body.unity-expanded { overflow: hidden; background: #000; }
 }
 
 .unity-expanded.unity-camera-mode #cam-preview { display: block; }
+
+#mic-indicator {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 4;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ef4444;
+  box-shadow: 0 0 0 1px #450a0a;
+}
+
+.voice-form {
+  display: flex;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.voice-form input {
+  flex: 1;
+  min-width: 0;
+  background: #0b1220;
+  color: inherit;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.voice-line {
+  margin: 4px 0;
+  font-size: 12px;
+  word-break: break-word;
+}
+
+.voice-meta,
+.voice-hint {
+  margin: 6px 0 0;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+#btn-voice.listening {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #fff;
+}
+
+#btn-voice-cont.active {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.16);
+}
+
+#panel-voice.busy #voice-reply::after {
+  content: " ⏳";
+}

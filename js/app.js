@@ -5,8 +5,20 @@ import { CameraHandController } from "./camera-hand.js";
 import { GloveController } from "./glove-serial.js";
 import { DragonScene3D } from "./scene-dragon.js";
 import { UnityHostBridge } from "./unity-bridge.js";
+import { createVoiceControl } from "./voice-control.js";
 
 const $ = (id) => document.getElementById(id);
+
+// Unity WebGL listens to the keyboard on window (capture phase) and cancels keypress,
+// so text boxes on the page would get no characters. Registered before Unity boots,
+// this stops key events aimed at a text field from reaching Unity at all.
+for (const type of ["keydown", "keypress", "keyup"]) {
+  window.addEventListener(type, (e) => {
+    if (e.target instanceof Element && e.target.closest("input[type=text], textarea")) {
+      e.stopImmediatePropagation();
+    }
+  }, true);
+}
 
 const appState = {
   source: "mouse",
@@ -17,6 +29,7 @@ const appState = {
   scene3d: null,
   unityBridge: null,
   partsMouse: null,
+  voice: null,
   computeSamplesUs: [],
   snapped: 0,
   total: 6,
@@ -38,6 +51,25 @@ let dwellStarted = 0;
 let dwellFired = false;
 let partsKeyPending = false;
 
+const PARTS_BUTTONS = "#parts-toggle:enabled, #parts-list button:enabled";
+const DWELL_SLOP = 28; // px: hand jitter tolerance around small buttons
+function partsButtonAt(x, y) {
+  const hit = document.elementFromPoint(x, y)?.closest(PARTS_BUTTONS);
+  if (hit) return hit;
+  let best = null;
+  let bestD = DWELL_SLOP;
+  for (const b of document.querySelectorAll(PARTS_BUTTONS)) {
+    if (b.offsetParent === null) continue;
+    const r = b.getBoundingClientRect();
+    const d = Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom));
+    if (d < bestD) {
+      best = b;
+      bestD = d;
+    }
+  }
+  return best;
+}
+
 function updatePartsDwell(pointer, canvasPointer = pointer) {
   if (!appState.unityActive || !appState.partsMouse) {
     dwellRing.hidden = true;
@@ -48,8 +80,7 @@ function updatePartsDwell(pointer, canvasPointer = pointer) {
     : null;
   const x = point?.x ?? pointer?.[0] * window.innerWidth;
   const y = point?.y ?? pointer?.[1] * window.innerHeight;
-  const button = pointer && document.elementFromPoint(x, y)
-    ?.closest("#parts-toggle:enabled, #parts-list button:enabled");
+  const button = pointer && partsButtonAt(x, y);
   const now = performance.now();
   if (button !== dwellTarget) {
     dwellTarget = button;
@@ -104,12 +135,57 @@ function bindParts() {
     button.textContent = `${index + 1}. ${label}`;
     button.onclick = () => {
       appState.unityBridge.instance.SendMessage("Part Tray", "PlaceAtCentre", index);
+      appState.voice?.notePlaced(index);
       appState.partsMouse?.close();
       $("unity-canvas").focus({ preventScroll: true });
     };
     list.append(button);
   });
   toggle.disabled = false;
+}
+
+function bindVoice() {
+  const btn = $("btn-voice");
+  const cont = $("btn-voice-cont");
+  const panel = $("panel-voice");
+  if (!btn || !cont || !panel) return;
+  panel.classList.remove("hidden");
+  appState.voice = createVoiceControl({
+    bridge: appState.unityBridge,
+    canvas: $("unity-canvas"),
+    getControlMode: () => appState.source,
+    onBusyChange: (b) => panel.classList.toggle("busy", b),
+    ui: {
+      setHeard: (t) => { $("voice-heard").textContent = t; },
+      setReply: (t, engine) => { $("voice-reply").textContent = t + (engine === "AI" ? "  (AI)" : ""); },
+      setEngine: (t) => { $("voice-engine").textContent = t; },
+      setMicActive: (active) => { $("mic-indicator").hidden = !active; },
+      setListening: (on, keepOn) => {
+        btn.classList.toggle("listening", on);
+        btn.textContent = on ? "■ Dừng nghe" : "🎤 Nói (F2)";
+        cont.classList.toggle("active", Boolean(on && keepOn));
+      },
+      speakEnabled: () => $("voice-speak").checked,
+    },
+  });
+  window.kineverseVoice = appState.voice;
+  btn.onclick = () => appState.voice.startListening(false);
+  cont.onclick = () => appState.voice.startListening(true);
+  btn.disabled = false;
+  cont.disabled = false;
+  $("voice-form").onsubmit = (e) => {
+    e.preventDefault();
+    const input = $("voice-text");
+    const t = input.value;
+    input.value = "";
+    appState.voice.handle(t);
+  };
+  window.addEventListener("keydown", (e) => {
+    if (e.code === "F2" && e.isTrusted && !e.repeat) {
+      e.preventDefault();
+      appState.voice.startListening(false);
+    }
+  }, true);
 }
 
 async function init() {
@@ -169,6 +245,7 @@ async function init() {
     if ($("st-bridge").textContent === "Chờ") $("st-bridge").textContent = "Tích hợp sẵn";
     if ($("st-dragon").textContent === "Chờ") $("st-dragon").textContent = "Tích hợp sẵn";
     bindParts();
+    bindVoice();
   } else {
     $("pill-3d").textContent = "3D: Three.js Progressive";
     appState.scene3d = new DragonScene3D(sceneHost, {
@@ -442,7 +519,7 @@ function bindUiEvents() {
   });
 
   window.addEventListener("keydown", (e) => {
-    if (appState.unityActive && !e.repeat && e.isTrusted && e.code === "KeyP") {
+    if (appState.unityActive && !e.repeat && e.isTrusted && e.code === "KeyP" && !e.target?.closest?.("input, textarea")) {
       appState.partsMouse?.toggle();
     }
     if (e.ctrlKey && e.altKey && e.code === "KeyM") {
