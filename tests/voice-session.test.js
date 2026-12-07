@@ -487,3 +487,81 @@ test("setSttBackend switches live while active and persists preference in storag
 
   voice.stopListening();
 });
+
+test("VoiceSession supports independent listenLang and replyLang toggles with persistence and Whisper routing", async () => {
+  const ui = makeUiStub();
+  const instances = [];
+  const executed = [];
+  const spokenLangs = [];
+  const langEvents = [];
+  const store = new Map();
+  const storage = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => store.set(k, v),
+  };
+
+  const whisper = {
+    isReady: false,
+    isRunning: false,
+    startCalls: [],
+    stopCalls: 0,
+    callbacks: null,
+    async start(cb) {
+      whisper.isRunning = true;
+      whisper.callbacks = cb;
+      whisper.startCalls.push({ continuous: cb.continuous, lang: cb.lang });
+    },
+    stop() {
+      whisper.isRunning = false;
+      whisper.stopCalls += 1;
+    },
+  };
+
+  const voice = createVoiceSession({
+    sceneHost: {
+      async performVoiceAction(a) {
+        executed.push(a);
+      },
+    },
+    ui,
+    defaultListenLang: "en",
+    defaultReplyLang: "vi",
+    SpeechRecognitionCtor: createFakeSpeechRecognitionClass(instances),
+    whisperStt: whisper,
+    onLangChange: (e) => langEvents.push(e),
+    storage,
+    speakFn: (text, lang) => spokenLangs.push({ text, lang }),
+  });
+
+  // 1. Cross mode: listen EN, reply VI
+  voice.startListening(true);
+  assert.equal(instances[0].lang, "en-US");
+  await voice.handle("scale up dragon head");
+  assert.equal(executed[0].type, "scale");
+  assert.equal(spokenLangs[0].lang, "vi");
+  assert.match(ui.reply, /Phóng to đầu rồng 25%/);
+
+  // 2. Switch replyLang -> en (does not restart active listening)
+  assert.equal(voice.setReplyLang("en"), true);
+  assert.equal(voice.replyLang, "en");
+  assert.equal(store.get("kineverse.voiceReplyLang"), "en");
+  await voice.handle("rotate 90 degrees");
+  assert.equal(spokenLangs[1].lang, "en");
+  assert.match(ui.reply, /Rotate selected part 90° clockwise/);
+
+  // 3. Switch listenLang -> vi while active restarts Web Speech with vi-VN
+  assert.equal(voice.setListenLang("vi"), true);
+  assert.equal(voice.listenLang, "vi");
+  assert.equal(store.get("kineverse.voiceListenLang"), "vi");
+  assert.equal(instances.length, 2);
+  assert.equal(instances[1].lang, "vi-VN");
+
+  // 4. Switch to Whisper inherits active listenLang ("vi"), then back to "en"
+  voice.setSttBackend("whisper");
+  assert.equal(whisper.startCalls[0].lang, "vi");
+  voice.setListenLang("en");
+  assert.equal(whisper.startCalls[1].lang, "en");
+  assert.ok(langEvents.length >= 4);
+
+  voice.stopListening();
+});

@@ -147,10 +147,38 @@ function bindPartsTray(controller) {
   toggle.disabled = false;
 }
 
+const QUICK_COMMANDS = Object.freeze({
+  en: [
+    "Place dragon head",
+    "Scale up dragon head",
+    "Rotate 360 degrees",
+    "Move left",
+    "Top view",
+    "Frame all",
+    "Reset size",
+    "Open parts",
+  ],
+  vi: [
+    "Đặt đầu rồng",
+    "Phóng to đầu rồng",
+    "Xoay 360 độ",
+    "Di chuyển sang trái",
+    "Nhìn từ trên xuống",
+    "Căn khung",
+    "Về kích thước ban đầu",
+    "Mở khay",
+  ],
+});
+
 function bindVoice(controller, sceneHost) {
   const btn = $("btn-voice");
   const cont = $("btn-voice-cont");
   const sttBtn = $("btn-voice-stt");
+  const listenLangBtn = $("btn-voice-listen-lang");
+  const replyLangBtn = $("btn-voice-reply-lang");
+  const quickCmdsEl = $("voice-quick-cmds");
+  const voiceInput = $("voice-text");
+  const voiceHint = $("voice-hint");
   const panel = $("panel-voice");
   if (!btn || !cont || !panel) return null;
   panel.classList.remove("hidden");
@@ -161,10 +189,49 @@ function bindVoice(controller, sceneHost) {
     sttBtn.classList.toggle("active", backend === "whisper");
   };
 
-  const voice = createVoiceSession({
+  let voice = null;
+  const syncLangUi = ({ listenLang, replyLang }) => {
+    if (listenLangBtn) {
+      listenLangBtn.textContent = listenLang === "en" ? "Nghe: EN" : "Nghe: VI";
+      listenLangBtn.classList.toggle("active", listenLang === "en");
+    }
+    if (replyLangBtn) {
+      replyLangBtn.textContent = replyLang === "en" ? "Trả lời: EN" : "Trả lời: VI";
+      replyLangBtn.classList.toggle("active", replyLang === "en");
+    }
+    if (voiceInput) {
+      voiceInput.placeholder =
+        listenLang === "en"
+          ? "e.g. scale up dragon head"
+          : "hoặc gõ lệnh, vd: phóng to đầu rồng";
+    }
+    if (voiceHint) {
+      voiceHint.textContent =
+        listenLang === "en"
+          ? 'Examples: “place dragon head”, “scale up dragon head”, “rotate 360 degrees”, “move left”, “top view”, “frame all”.'
+          : 'Ví dụ: “đặt đầu rồng”, “phóng to đầu rồng”, “thu nhỏ một chút”, “xoay 360 độ”, “di chuyển thân rồng sang trái”, “cho đuôi rồng chạy qua chạy lại”, “về kích thước ban đầu”, “nhìn từ trên xuống”.';
+    }
+    if (quickCmdsEl) {
+      const cmds = QUICK_COMMANDS[listenLang] || QUICK_COMMANDS.en;
+      quickCmdsEl.replaceChildren();
+      for (const cmd of cmds) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "voice-chip";
+        chip.textContent = cmd;
+        chip.onclick = () => void voice?.handle(cmd);
+        quickCmdsEl.append(chip);
+      }
+    }
+  };
+
+  voice = createVoiceSession({
     sceneHost,
+    defaultListenLang: "en",
+    defaultReplyLang: "en",
     getControlMode: () => controller.source,
     onBackendChange: syncSttBtn,
+    onLangChange: syncLangUi,
     onBusyChange: (b) => {
       panel.classList.toggle("busy", b);
       controller.setVoiceBusy(b);
@@ -188,11 +255,22 @@ function bindVoice(controller, sceneHost) {
   });
 
   syncSttBtn(voice.sttBackend);
+  syncLangUi({ listenLang: voice.listenLang, replyLang: voice.replyLang });
   if (sttBtn) {
     sttBtn.disabled = !voice.supported;
     sttBtn.onclick = () => {
       const next = voice.sttBackend === "whisper" ? "webspeech" : "whisper";
       voice.setSttBackend(next);
+    };
+  }
+  if (listenLangBtn) {
+    listenLangBtn.onclick = () => {
+      voice.setListenLang(voice.listenLang === "en" ? "vi" : "en");
+    };
+  }
+  if (replyLangBtn) {
+    replyLangBtn.onclick = () => {
+      voice.setReplyLang(voice.replyLang === "en" ? "vi" : "en");
     };
   }
 

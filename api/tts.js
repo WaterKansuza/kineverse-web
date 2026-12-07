@@ -1,12 +1,22 @@
 /**
  * Vercel Serverless Function: GET/POST /api/tts
- * Synthesizes natural Vietnamese speech (`vi-VN-HoaiMyNeural` via edge-tts-universal),
- * automatically falling back to Google Translate TTS (`tl=vi`) if Edge TTS fails.
+ * Synthesizes natural Vietnamese & English speech (`vi-VN-HoaiMyNeural` / `en-US-JennyNeural` via edge-tts-universal),
+ * automatically falling back to Google Translate TTS (`tl=vi` / `tl=en`) if Edge TTS fails.
  */
 
-const ALLOWED_VOICES = new Set(["vi-VN-HoaiMyNeural", "vi-VN-NamMinhNeural"]);
-const DEFAULT_VOICE = "vi-VN-HoaiMyNeural";
+const ALLOWED_VOICES = new Set([
+  "vi-VN-HoaiMyNeural",
+  "vi-VN-NamMinhNeural",
+  "en-US-JennyNeural",
+  "en-US-GuyNeural",
+]);
+const DEFAULT_VI_VOICE = "vi-VN-HoaiMyNeural";
+const DEFAULT_EN_VOICE = "en-US-JennyNeural";
 const MAX_TEXT_LENGTH = 400;
+
+function defaultVoiceForLang(lang) {
+  return lang === "en" ? DEFAULT_EN_VOICE : DEFAULT_VI_VOICE;
+}
 
 /**
  * @param {string} text
@@ -76,12 +86,13 @@ async function defaultSynthesizeEdge(text, voice) {
   }
 }
 
-async function defaultFetchGoogle(text) {
+async function defaultFetchGoogle(text, lang = "vi") {
   const chunks = splitTtsChunks(text, 180);
+  const tl = lang === "en" ? "en" : "vi";
   const buffers = [];
   for (const part of chunks) {
     const url =
-      `https://translate.google.com/translate_tts?ie=UTF-8&tl=vi&client=tw-ob&q=${encodeURIComponent(part)}`;
+      `https://translate.google.com/translate_tts?ie=UTF-8&tl=${tl}&client=tw-ob&q=${encodeURIComponent(part)}`;
     const resp = await fetch(url, {
       headers: {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -100,29 +111,41 @@ async function defaultFetchGoogle(text) {
 /**
  * @param {string} rawText
  * @param {{
+ *   lang?: "vi" | "en",
  *   voice?: string,
  *   synthesizeEdge?: (text: string, voice: string) => Promise<Buffer>,
- *   fetchGoogle?: (text: string) => Promise<Buffer>,
+ *   fetchGoogle?: (text: string, lang: "vi" | "en") => Promise<Buffer>,
  * }} [opts]
- * @returns {Promise<{ audio: Buffer, provider: "edge-neural" | "google-tts", voice: string }>}
+ * @returns {Promise<{ audio: Buffer, provider: "edge-neural" | "google-tts", voice: string, lang: "vi" | "en" }>}
  */
-export async function synthesizeVietnameseTts(rawText, opts = {}) {
+export async function synthesizeTts(rawText, opts = {}) {
   const text = String(rawText || "").replace(/\s+/g, " ").trim().slice(0, MAX_TEXT_LENGTH);
   if (!text) throw new Error("Missing text parameter");
 
-  const voice = ALLOWED_VOICES.has(opts.voice) ? opts.voice : DEFAULT_VOICE;
+  const lang = opts.lang === "en" || (!opts.lang && opts.voice?.startsWith?.("en-")) ? "en" : "vi";
+  const voice = ALLOWED_VOICES.has(opts.voice) ? opts.voice : defaultVoiceForLang(lang);
   const synthesizeEdge = opts.synthesizeEdge ?? defaultSynthesizeEdge;
   const fetchGoogle = opts.fetchGoogle ?? defaultFetchGoogle;
 
   try {
     const audio = await synthesizeEdge(text, voice);
     if (audio && audio.length > 0) {
-      return { audio, provider: "edge-neural", voice };
+      return { audio, provider: "edge-neural", voice, lang };
     }
   } catch {}
 
-  const audio = await fetchGoogle(text);
-  return { audio, provider: "google-tts", voice };
+  const audio = await fetchGoogle(text, lang);
+  return { audio, provider: "google-tts", voice, lang };
+}
+
+/**
+ * Backward-compatible alias for Vietnamese TTS callers.
+ */
+export function synthesizeVietnameseTts(rawText, opts = {}) {
+  return synthesizeTts(rawText, {
+    ...opts,
+    lang: opts.lang ?? (opts.voice?.startsWith?.("en-") ? "en" : "vi"),
+  });
 }
 
 export default async function handler(req, res) {
@@ -131,10 +154,12 @@ export default async function handler(req, res) {
   }
 
   let text = "";
-  let voice = DEFAULT_VOICE;
+  let voice;
+  let lang;
   if (req.method === "GET") {
     text = String(req.query?.text || "");
-    voice = String(req.query?.voice || DEFAULT_VOICE);
+    voice = req.query?.voice ? String(req.query.voice) : undefined;
+    lang = req.query?.lang ? String(req.query.lang) : undefined;
   } else {
     let body = req.body;
     if (typeof body === "string") {
@@ -145,7 +170,8 @@ export default async function handler(req, res) {
       }
     }
     text = String(body?.text || "");
-    voice = String(body?.voice || DEFAULT_VOICE);
+    voice = body?.voice ? String(body.voice) : undefined;
+    lang = body?.lang ? String(body.lang) : undefined;
   }
 
   if (!text.trim()) {
@@ -153,7 +179,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    const result = await synthesizeVietnameseTts(text, { voice });
+    const result = await synthesizeTts(text, { lang, voice });
     res.setHeader("Content-Type", "audio/mpeg");
     res.setHeader("Cache-Control", "public, max-age=86400, s-maxage=86400");
     res.setHeader("X-TTS-Provider", result.provider);

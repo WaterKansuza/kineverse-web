@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { splitTtsChunks, synthesizeVietnameseTts } from "../api/tts.js";
+import { splitTtsChunks, synthesizeTts, synthesizeVietnameseTts } from "../api/tts.js";
 import { createVietnameseTts } from "../js/vietnamese-tts.js";
 
 test("splitTtsChunks preserves Vietnamese sentences cleanly under maxLen", () => {
@@ -118,4 +118,57 @@ test("createVietnameseTts falls back safely when /api/tts returns 500", async ()
   assert.equal(ok, true);
   assert.equal(spokenText, "Xin chào");
   assert.equal(tts.isSpeaking, false);
+});
+
+test("synthesizeTts and createVietnameseTts support English voices and lang routing", async () => {
+  let googleLangSeen = null;
+  const rEn = await synthesizeTts("Scale up dragon head 25 percent.", {
+    lang: "en",
+    synthesizeEdge: async () => {
+      throw new Error("edge unavailable");
+    },
+    fetchGoogle: async (_text, lang) => {
+      googleLangSeen = lang;
+      return Buffer.from("en-google-mp3");
+    },
+  });
+  assert.equal(rEn.voice, "en-US-JennyNeural");
+  assert.equal(rEn.lang, "en");
+  assert.equal(googleLangSeen, "en");
+
+  const requestedUrls = [];
+  class FakeAudio {
+    constructor(src) {
+      this.src = src;
+      this.onended = null;
+      this.onerror = null;
+    }
+    play() {
+      setTimeout(() => this.onended?.(), 1);
+      return Promise.resolve();
+    }
+    pause() {}
+  }
+
+  let seq = 0;
+  const player = createVietnameseTts({
+    fetchFn: async (url) => {
+      requestedUrls.push(url);
+      return {
+        ok: true,
+        headers: { get: () => "audio/mpeg" },
+        blob: async () => ({ size: 64 }),
+      };
+    },
+    AudioCtor: FakeAudio,
+    speechSynthesisObj: null,
+    createObjectUrl: () => `blob:bilingual-${++seq}`,
+    revokeObjectUrl: () => {},
+  });
+
+  await player.speak("Scale up dragon head", { lang: "en" });
+  await player.speak("Phóng to đầu rồng", { lang: "vi" });
+  assert.match(requestedUrls[0], /lang=en&voice=en-US-JennyNeural/);
+  assert.match(requestedUrls[1], /lang=vi&voice=vi-VN-HoaiMyNeural/);
+  assert.equal(player.cacheSize, 2);
 });

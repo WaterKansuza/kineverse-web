@@ -1,11 +1,16 @@
 /**
- * Client-side Vietnamese Text-to-Speech player:
- * - Primary: GET ./api/tts (vi-VN-HoaiMyNeural via edge-tts-universal / Google TTS fallback) with LRU Blob URL cache.
- * - Fallback: browser speechSynthesis (vi-VN voice if installed) when offline or /api/tts is unavailable.
+ * Client-side Bilingual Text-to-Speech player (Vietnamese + English):
+ * - Primary: GET ./api/tts (vi-VN-HoaiMyNeural / en-US-JennyNeural via edge-tts-universal / Google TTS fallback)
+ *   with LRU Blob URL cache keyed per language & voice.
+ * - Fallback: browser speechSynthesis matching only the requested language family (never mixes EN/VI accents).
  * - Exposes `isSpeaking` so VoiceSession's mic echo guard mutes self-playback.
  */
 
 const MAX_CACHE_SIZE = 40;
+const DEFAULT_VOICE_BY_LANG = {
+  vi: "vi-VN-HoaiMyNeural",
+  en: "en-US-JennyNeural",
+};
 
 /**
  * @param {{
@@ -21,7 +26,8 @@ const MAX_CACHE_SIZE = 40;
  */
 export function createVietnameseTts(opts = {}) {
   const endpoint = opts.endpoint ?? "./api/tts";
-  const voice = opts.voice ?? "vi-VN-HoaiMyNeural";
+  const defaultVoice = opts.voice ?? "vi-VN-HoaiMyNeural";
+  const defaultLang = defaultVoice.startsWith("en-") ? "en" : "vi";
   const fetchFn = opts.fetchFn ?? (typeof fetch === "function" ? fetch : null);
   const AudioCtor = opts.AudioCtor ?? (typeof Audio === "function" ? Audio : null);
   const speechSynth =
@@ -46,16 +52,18 @@ export function createVietnameseTts(opts = {}) {
   let activeAudio = null;
   let activeAbort = null;
   let speechGuardTimer = null;
-  let viVoice = null;
+  const voicesByLang = { vi: null, en: null };
 
-  function pickViVoice() {
+  function pickVoices() {
     if (!speechSynth?.getVoices) return;
-    viVoice = speechSynth.getVoices().find((v) => /^vi/i.test(v.lang)) || null;
+    const all = speechSynth.getVoices();
+    voicesByLang.vi = all.find((v) => /^vi/i.test(v.lang)) || null;
+    voicesByLang.en = all.find((v) => /^en/i.test(v.lang)) || null;
   }
   if (speechSynth) {
-    pickViVoice();
+    pickVoices();
     if ("onvoiceschanged" in speechSynth) {
-      speechSynth.onvoiceschanged = pickViVoice;
+      speechSynth.onvoiceschanged = pickVoices;
     }
   }
 
@@ -103,22 +111,23 @@ export function createVietnameseTts(opts = {}) {
     speaking = false;
   }
 
-  function speakViaBrowser(text) {
+  function speakViaBrowser(text, lang) {
     if (!speechSynth || !UtteranceCtor) {
       speaking = false;
       return false;
     }
-    if (!viVoice) pickViVoice();
-    if (!viVoice) {
-      // Avoid speaking Vietnamese text with an English voice when no vi-VN voice exists locally.
+    if (!voicesByLang[lang]) pickVoices();
+    const matchedVoice = voicesByLang[lang];
+    if (!matchedVoice) {
+      // Never read one language with the other language's voice accent.
       speaking = false;
       return false;
     }
     try {
       speechSynth.cancel?.();
       const u = new UtteranceCtor(text);
-      u.lang = "vi-VN";
-      u.voice = viVoice;
+      u.lang = lang === "en" ? "en-US" : "vi-VN";
+      u.voice = matchedVoice;
       u.rate = 1.05;
       speaking = true;
       const done = () => {
@@ -161,17 +170,25 @@ export function createVietnameseTts(opts = {}) {
 
   /**
    * @param {string} text
+   * @param {{ lang?: "vi" | "en", voice?: string }} [speakOpts]
    * @returns {Promise<boolean>}
    */
-  async function speak(text) {
+  async function speak(text, speakOpts = {}) {
     const clean = String(text || "").trim();
     if (!clean) return false;
     stop();
 
-    const cacheKey = `${voice}:${clean}`;
+    const effectiveLang =
+      speakOpts.lang === "en" ? "en" : speakOpts.lang === "vi" ? "vi" : defaultLang;
+    const effectiveVoice =
+      speakOpts.voice ||
+      (defaultVoice.startsWith(`${effectiveLang}-`)
+        ? defaultVoice
+        : DEFAULT_VOICE_BY_LANG[effectiveLang]);
+
+    const cacheKey = `${effectiveLang}:${effectiveVoice}:${clean}`;
     if (cache.has(cacheKey)) {
       const url = cache.get(cacheKey);
-      // Touch for LRU order
       cache.delete(cacheKey);
       cache.set(cacheKey, url);
       const ok = await playUrl(url);
@@ -186,7 +203,8 @@ export function createVietnameseTts(opts = {}) {
       const controller = typeof AbortController === "function" ? new AbortController() : null;
       activeAbort = controller;
       try {
-        const url = `${endpoint}?text=${encodeURIComponent(clean)}&voice=${encodeURIComponent(voice)}`;
+        const url =
+          `${endpoint}?text=${encodeURIComponent(clean)}&lang=${encodeURIComponent(effectiveLang)}&voice=${encodeURIComponent(effectiveVoice)}`;
         const resp = await fetchFn(url, controller ? { signal: controller.signal } : undefined);
         if (activeAbort === controller) activeAbort = null;
         const ctype = resp.headers?.get?.("content-type") || "";
@@ -204,7 +222,7 @@ export function createVietnameseTts(opts = {}) {
       }
     }
 
-    return speakViaBrowser(clean);
+    return speakViaBrowser(clean, effectiveLang);
   }
 
   return {

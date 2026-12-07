@@ -1,10 +1,23 @@
 /**
  * In-browser Whisper Speech-to-Text adapter:
- * - Pure 16kHz linear resampler & VoiceActivitySegmenter (Node-testable)
- * - Web Audio mic capture + ES Module Whisper Web Worker bridge
+ * - Pure 16kHz linear resampler, utterance normalizer, hallucination filter & adaptive VoiceActivitySegmenter (Node-testable)
+ * - Web Audio mic capture + ES Module Whisper Web Worker bridge (bilingual EN/VI)
  */
 
 export const TARGET_SAMPLE_RATE = 16000;
+
+const WHISPER_HALLUCINATIONS = new Set([
+  "thank you",
+  "thanks for watching",
+  "thank you for watching",
+  "you",
+  "bye",
+  "subtitles by",
+  "cam on",
+  "cam on cac ban da xem",
+  "hay dang ky kenh",
+  "sub by",
+]);
 
 /**
  * @param {Float32Array} samples
@@ -25,6 +38,34 @@ export function resampleTo16k(samples, sourceSampleRate) {
     const i1 = Math.min(samples.length - 1, i0 + 1);
     const frac = srcIdx - i0;
     out[i] = samples[i0] + (samples[i1] - samples[i0]) * frac;
+  }
+  return out;
+}
+
+/**
+ * Amplifies quiet utterances toward targetPeak while never clipping loud speech.
+ * @param {Float32Array} pcm16k
+ * @param {{ targetPeak?: number, maxGain?: number, minPeak?: number }} [opts]
+ * @returns {Float32Array}
+ */
+export function normalizeUtterance(pcm16k, opts = {}) {
+  if (!pcm16k || pcm16k.length === 0) return new Float32Array(0);
+  const targetPeak = opts.targetPeak ?? 0.75;
+  const maxGain = opts.maxGain ?? 4.0;
+  const minPeak = opts.minPeak ?? 0.005;
+
+  let peak = 0;
+  for (let i = 0; i < pcm16k.length; i++) {
+    const abs = Math.abs(pcm16k[i]);
+    if (abs > peak) peak = abs;
+  }
+  if (peak < minPeak) return new Float32Array(pcm16k);
+
+  const gain = peak < targetPeak ? Math.min(maxGain, targetPeak / peak) : Math.min(1, 0.95 / peak);
+  const out = new Float32Array(pcm16k.length);
+  for (let i = 0; i < pcm16k.length; i++) {
+    const v = pcm16k[i] * gain;
+    out[i] = v > 1 ? 1 : v < -1 ? -1 : v;
   }
   return out;
 }
@@ -63,11 +104,20 @@ export class VoiceActivitySegmenter {
     this.minSpeechMs = opts.minSpeechMs ?? 250;
     this.silenceEndMs = opts.silenceEndMs ?? 850;
     this.maxUtteranceMs = opts.maxUtteranceMs ?? 7000;
-    this.preRollMs = opts.preRollMs ?? 250;
-    this.reset();
+    this.preRollMs = opts.preRollMs ?? 300;
+    this.adaptive = opts.adaptive ?? true;
+    this.noiseMultiplier = opts.noiseMultiplier ?? 2.6;
+    this.maxThresholdRms = opts.maxThresholdRms ?? 0.06;
+    this.noiseFloor = 0;
+    this.reset({ resetNoise: true });
   }
 
-  reset() {
+  get effectiveThreshold() {
+    if (!this.adaptive || this.noiseFloor <= 0) return this.thresholdRms;
+    return Math.min(this.maxThresholdRms, Math.max(this.thresholdRms, this.noiseFloor * this.noiseMultiplier));
+  }
+
+  reset(opts = {}) {
     this.speaking = false;
     this.preRollChunks = [];
     this.preRollSamples = 0;
@@ -75,6 +125,7 @@ export class VoiceActivitySegmenter {
     this.speechSamples = 0;
     this.voicedSamples = 0;
     this.silenceSamples = 0;
+    if (opts.resetNoise) this.noiseFloor = 0;
   }
 
   /**
@@ -91,7 +142,8 @@ export class VoiceActivitySegmenter {
 
     const msPerSample = 1000 / this.sampleRate;
     const rms = computeRms(pcm16k);
-    const active = rms >= this.thresholdRms;
+    const threshold = this.effectiveThreshold;
+    const active = rms >= threshold;
 
     if (!this.speaking) {
       if (active) {
@@ -103,6 +155,7 @@ export class VoiceActivitySegmenter {
         this.preRollSamples = 0;
         this.silenceSamples = 0;
       } else {
+        this.noiseFloor = this.noiseFloor === 0 ? rms : this.noiseFloor * 0.92 + rms * 0.08;
         this.preRollChunks.push(pcm16k);
         this.preRollSamples += pcm16k.length;
         const maxPreSamples = Math.round((this.preRollMs / 1000) * this.sampleRate);
@@ -144,12 +197,24 @@ export class VoiceActivitySegmenter {
   }
 }
 
-function cleanWhisperTranscript(raw) {
+export function cleanWhisperTranscript(raw) {
   const cleaned = String(raw || "")
     .replace(/\[[^\]]*\]/g, " ")
     .replace(/\([^)]*\)/g, " ")
+    .replace(/[♪♫]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+  if (!cleaned) return "";
+
+  const normalized = cleaned
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!normalized || WHISPER_HALLUCINATIONS.has(normalized)) return "";
   return cleaned;
 }
 
@@ -168,7 +233,8 @@ export function createWhisperStt(opts = {}) {
     (typeof window !== "undefined" ? window.AudioContext || window.webkitAudioContext : null);
 
   let worker = null;
-  let workerReady = false;
+  let currentLang = "en";
+  const readyLangs = new Set();
   let nextId = 1;
   const pending = new Map();
   let callbacks = {};
@@ -186,56 +252,61 @@ export function createWhisperStt(opts = {}) {
       try { worker.terminate?.(); } catch {}
       worker = null;
     }
-    workerReady = false;
+    readyLangs.clear();
   }
 
-  function ensureWorker() {
-    if (worker) return worker;
-    worker = createWorker();
-    worker.onmessage = (e) => {
-      const msg = e.data || {};
-      if (msg.type === "progress") {
-        callbacks.onProgress?.(msg.percent, msg.file);
-      } else if (msg.type === "ready") {
-        workerReady = true;
-        callbacks.onReady?.();
-      } else if (msg.type === "init_error") {
+  function ensureWorker(lang = currentLang) {
+    if (!worker) {
+      worker = createWorker();
+      worker.onmessage = (e) => {
+        const msg = e.data || {};
+        const msgLang = msg.lang === "vi" ? "vi" : "en";
+        if (msg.type === "progress") {
+          if (msgLang === currentLang) callbacks.onProgress?.(msg.percent, msg.file, msgLang);
+        } else if (msg.type === "ready") {
+          readyLangs.add(msgLang);
+          if (msgLang === currentLang) callbacks.onReady?.(msgLang, msg.model);
+        } else if (msg.type === "init_error") {
+          resetWorker();
+          callbacks.onError?.(new Error(msg.message || "Whisper init failed"));
+        } else if (msg.type === "result") {
+          const entry = pending.get(msg.id);
+          if (entry) {
+            pending.delete(msg.id);
+            entry.resolve(cleanWhisperTranscript(msg.text));
+          }
+        } else if (msg.type === "error") {
+          const entry = pending.get(msg.id);
+          if (entry) {
+            pending.delete(msg.id);
+            entry.reject(new Error(msg.message || "Whisper transcribe failed"));
+          }
+        }
+      };
+      worker.onerror = (err) => {
         resetWorker();
-        callbacks.onError?.(new Error(msg.message || "Whisper init failed"));
-      } else if (msg.type === "result") {
-        const entry = pending.get(msg.id);
-        if (entry) {
-          pending.delete(msg.id);
-          entry.resolve(cleanWhisperTranscript(msg.text));
-        }
-      } else if (msg.type === "error") {
-        const entry = pending.get(msg.id);
-        if (entry) {
-          pending.delete(msg.id);
-          entry.reject(new Error(msg.message || "Whisper transcribe failed"));
-        }
-      }
-    };
-    worker.onerror = (err) => {
-      resetWorker();
-      callbacks.onError?.(new Error(err?.message || "Whisper worker error"));
-    };
-    worker.postMessage({ type: "init" });
+        callbacks.onError?.(new Error(err?.message || "Whisper worker error"));
+      };
+    }
+    if (!readyLangs.has(lang)) {
+      worker.postMessage({ type: "init", lang });
+    }
     return worker;
   }
 
-  function transcribeAudio(pcm16k) {
-    const w = ensureWorker();
+  function transcribeAudio(pcm16k, lang = currentLang) {
+    const w = ensureWorker(lang);
     const id = nextId++;
+    const normalized = normalizeUtterance(pcm16k);
     return new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject });
-      w.postMessage({ type: "transcribe", id, audio: pcm16k }, [pcm16k.buffer]);
+      w.postMessage({ type: "transcribe", id, lang, audio: normalized }, [normalized.buffer]);
     });
   }
 
   function teardownAudio() {
     running = false;
-    segmenter.reset();
+    segmenter.reset({ resetNoise: true });
     try { procNode?.disconnect(); } catch {}
     try { sourceNode?.disconnect(); } catch {}
     try { sinkNode?.disconnect(); } catch {}
@@ -256,7 +327,8 @@ export function createWhisperStt(opts = {}) {
   async function start(nextCallbacks = {}) {
     stop();
     callbacks = nextCallbacks;
-    ensureWorker();
+    currentLang = nextCallbacks.lang === "vi" ? "vi" : "en";
+    ensureWorker(currentLang);
 
     if (!AudioContextCtor || typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
       callbacks.onError?.(new Error("Trình duyệt không hỗ trợ ghi âm Web Audio."));
@@ -303,9 +375,10 @@ export function createWhisperStt(opts = {}) {
         }
 
         if (utterance) {
+          const langAtEmit = currentLang;
           queue = queue.then(async () => {
             try {
-              const text = await transcribeAudio(utterance);
+              const text = await transcribeAudio(utterance, langAtEmit);
               if (text) callbacks.onTranscript?.(text);
             } catch (err) {
               callbacks.onError?.(err);
@@ -344,8 +417,11 @@ export function createWhisperStt(opts = {}) {
   return {
     start,
     stop,
+    isReadyFor(lang) {
+      return readyLangs.has(lang === "vi" ? "vi" : "en");
+    },
     get isReady() {
-      return workerReady;
+      return readyLangs.has(currentLang);
     },
     get isRunning() {
       return running;

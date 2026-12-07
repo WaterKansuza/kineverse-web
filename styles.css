@@ -535,6 +535,42 @@ body.unity-expanded .layout {
   word-break: break-word;
 }
 
+.voice-lang-row {
+  margin-top: 6px;
+}
+
+.voice-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+button.voice-chip {
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid #334155;
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  line-height: 1.3;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+button.voice-chip:hover {
+  border-color: var(--accent);
+  color: var(--text);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+#btn-voice-listen-lang.active,
+#btn-voice-reply-lang.active {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--accent);
+}
+
 .voice-meta,
 .voice-hint {
   margin: 6px 0 0;

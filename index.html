@@ -183,14 +183,19 @@
           <button id="btn-voice-cont" class="btn" type="button" disabled title="Nghe liên tục cho đến khi bạn bấm Dừng luôn nghe">Luôn nghe</button>
           <button id="btn-voice-stt" class="btn btn-sm" type="button" disabled title="Chuyển nhanh giữa Web Speech và Whisper chạy trực tiếp trên trình duyệt">STT: Web Speech</button>
         </div>
+        <div class="btn-row voice-lang-row">
+          <button id="btn-voice-listen-lang" class="btn btn-sm" type="button" title="Đổi ngôn ngữ nghe lệnh (English / Tiếng Việt)">Nghe: EN</button>
+          <button id="btn-voice-reply-lang" class="btn btn-sm" type="button" title="Đổi ngôn ngữ trả lời và đọc to (English / Tiếng Việt)">Trả lời: EN</button>
+        </div>
         <form id="voice-form" class="voice-form">
-          <input id="voice-text" type="text" placeholder="hoặc gõ lệnh, vd: phóng to đầu rồng" autocomplete="off" />
+          <input id="voice-text" type="text" placeholder="e.g. scale up dragon head" autocomplete="off" />
           <button class="btn" type="submit">Gửi</button>
         </form>
         <p class="voice-line"><b>Nghe:</b> <span id="voice-heard">—</span></p>
         <p class="voice-line"><b>Trả lời:</b> <span id="voice-reply">—</span></p>
         <p class="voice-meta"><span id="voice-engine">Đang khởi tạo…</span> · <label><input id="voice-speak" type="checkbox" checked /> đọc to</label></p>
-        <p class="voice-hint">Ví dụ: “đặt đầu rồng”, “phóng to đầu rồng”, “thu nhỏ một chút”, “xoay 360 độ”, “di chuyển thân rồng sang trái”, “cho đuôi rồng chạy qua chạy lại”, “về kích thước ban đầu”, “nhìn từ trên xuống”.</p>
+        <div id="voice-quick-cmds" class="voice-chips" aria-label="Lệnh mẫu bấm thử nhanh"></div>
+        <p id="voice-hint" class="voice-hint">Examples: “place dragon head”, “scale up dragon head”, “rotate 360 degrees”, “move left”, “top view”, “frame all”.</p>
       </div>
 
       <!-- Panel Camera AI -->

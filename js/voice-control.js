@@ -1,5 +1,5 @@
 /**
- * VoiceSession: Vietnamese SpeechRecognition / text -> voice-nlu -> SceneHost.performVoiceAction.
+ * VoiceSession: Bilingual (EN/VI) SpeechRecognition / Whisper -> voice-nlu -> SceneHost.performVoiceAction.
  * Uses local NLU by default without probing /api/voice/status unless aiEndpoint is explicitly configured.
  */
 import { parseCommand, describe, describeOne, PARTS, partName } from "./voice-nlu.js";
@@ -9,6 +9,8 @@ import { createVietnameseTts } from "./vietnamese-tts.js";
 export { describeOne };
 
 const STT_STORAGE_KEY = "kineverse.sttBackend";
+const LISTEN_LANG_STORAGE_KEY = "kineverse.voiceListenLang";
+const REPLY_LANG_STORAGE_KEY = "kineverse.voiceReplyLang";
 
 function readStoredBackend(storage) {
   try {
@@ -19,9 +21,18 @@ function readStoredBackend(storage) {
   }
 }
 
-function writeStoredBackend(storage, value) {
+function readStoredLang(storage, key) {
   try {
-    storage?.setItem?.(STT_STORAGE_KEY, value);
+    const val = storage?.getItem?.(key);
+    return val === "en" || val === "vi" ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStored(storage, key, value) {
+  try {
+    storage?.setItem?.(key, value);
   } catch {}
 }
 
@@ -37,11 +48,15 @@ function writeStoredBackend(storage, value) {
  *     speakEnabled: () => boolean,
  *   },
  *   onBusyChange?: (busy: boolean) => void,
+ *   onBackendChange?: ((backend: string) => void) | null,
+ *   onLangChange?: ((langs: { listenLang: "en" | "vi", replyLang: "en" | "vi" }) => void) | null,
+ *   defaultListenLang?: "en" | "vi",
+ *   defaultReplyLang?: "en" | "vi",
  *   getControlMode?: () => string,
  *   aiEndpoint?: string | null,
  *   askAI?: ((text: string) => Promise<{ reply?: string, actions?: any[] }>) | null,
  *   SpeechRecognitionCtor?: any,
- *   speakFn?: (text: string) => void,
+ *   speakFn?: (text: string, lang?: "en" | "vi") => void,
  * }} opts
  */
 export function createVoiceSession({
@@ -49,6 +64,9 @@ export function createVoiceSession({
   ui,
   onBusyChange,
   onBackendChange = null,
+  onLangChange = null,
+  defaultListenLang = "en",
+  defaultReplyLang = "vi",
   getControlMode = () => "mouse",
   aiEndpoint = null,
   askAI = null,
@@ -68,6 +86,13 @@ export function createVoiceSession({
   let busy = false;
   let queue = Promise.resolve();
   let aiAvailable = Boolean(askAI);
+
+  let listenLang =
+    readStoredLang(storage, LISTEN_LANG_STORAGE_KEY) ?? (defaultListenLang === "vi" ? "vi" : "en");
+  let replyLang =
+    readStoredLang(storage, REPLY_LANG_STORAGE_KEY) ?? (defaultReplyLang === "en" ? "en" : "vi");
+
+  onLangChange?.({ listenLang, replyLang });
 
   if (askAI) {
     ui.setEngine("AI + Bộ hiểu lệnh tại chỗ");
@@ -89,10 +114,10 @@ export function createVoiceSession({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         text,
-        selected: sceneHost.selected == null ? null : partName(sceneHost.selected),
+        selected: sceneHost.selected == null ? null : partName(sceneHost.selected, replyLang),
         parts: PARTS.map((p) => ({
           index: p.index,
-          name: p.name,
+          name: replyLang === "en" ? p.nameEn : p.name,
           on_field: sceneHost.placed ? sceneHost.placed.has(p.index) : false,
         })),
       }),
@@ -118,11 +143,11 @@ export function createVoiceSession({
 
   function speak(text) {
     if (speakFn) {
-      if (ui.speakEnabled()) speakFn(text);
+      if (ui.speakEnabled()) speakFn(text, replyLang);
       return;
     }
     if (!ui.speakEnabled() || !ttsPlayer) return;
-    void ttsPlayer.speak(text);
+    void ttsPlayer.speak(text, { lang: replyLang });
   }
 
   async function execute(actions) {
@@ -143,11 +168,11 @@ export function createVoiceSession({
     if (!trimmed) return null;
     ui.setHeard(trimmed);
 
-    let plan = parseCommand(trimmed);
+    let plan = parseCommand(trimmed, { replyLang });
     let engine = "tại chỗ";
 
     if (!plan && aiAvailable) {
-      ui.setReply("Đang hỏi AI…");
+      ui.setReply(replyLang === "en" ? "Asking AI…" : "Đang hỏi AI…");
       try {
         const res = await (askAI ? askAI(trimmed) : defaultAskAI(trimmed));
         const actions = (res.actions || [])
@@ -155,20 +180,33 @@ export function createVoiceSession({
           .map((a) => ({ ...a, part: Number.isInteger(a.part) && a.part >= 0 ? a.part : null }));
         plan = {
           actions,
-          reply: res.reply || (actions.length ? describe(actions) : "Mình chưa rõ ý bạn."),
+          reply:
+            res.reply ||
+            (actions.length
+              ? describe(actions, replyLang)
+              : replyLang === "en"
+                ? "I didn't quite catch that."
+                : "Mình chưa rõ ý bạn."),
         };
         engine = "AI";
       } catch (err) {
-        ui.setReply(`AI không phản hồi (${err.message}). Hãy nói lệnh ngắn, ví dụ: "phóng to đầu rồng".`);
-        speak("Mình chưa hiểu lệnh này.");
+        const msg =
+          replyLang === "en"
+            ? `AI did not respond (${err.message}). Try a short command, e.g. "scale up dragon head".`
+            : `AI không phản hồi (${err.message}). Hãy nói lệnh ngắn, ví dụ: "phóng to đầu rồng".`;
+        ui.setReply(msg);
+        speak(replyLang === "en" ? "I did not understand that command." : "Mình chưa hiểu lệnh này.");
         return null;
       }
     }
 
     if (!plan) {
-      const msg = 'Mình chưa hiểu. Thử: "phóng to đầu rồng", "xoay 360 độ", "di chuyển sang trái".';
+      const msg =
+        replyLang === "en"
+          ? 'Unrecognized command. Try: "place dragon head", "scale up dragon head", "rotate 360 degrees".'
+          : 'Mình chưa hiểu. Thử: "phóng to đầu rồng", "xoay 360 độ", "di chuyển sang trái".';
       ui.setReply(msg);
-      speak("Mình chưa hiểu lệnh này.");
+      speak(replyLang === "en" ? "I did not understand that command." : "Mình chưa hiểu lệnh này.");
       return null;
     }
 
@@ -176,7 +214,8 @@ export function createVoiceSession({
     speak(plan.reply);
 
     const runPromise = queue.then(() => execute(plan.actions)).catch((err) => {
-      const msg = err?.name === "SceneActionError" ? err.message : "Lỗi khi thực hiện: " + err.message;
+      const prefix = replyLang === "en" ? "Action failed: " : "Lỗi khi thực hiện: ";
+      const msg = err?.name === "SceneActionError" ? err.message : prefix + err.message;
       ui.setReply(msg);
       speak(msg);
     });
@@ -215,6 +254,7 @@ export function createVoiceSession({
           ? "whisper"
           : "none";
   onBackendChange?.(sttBackend);
+
   let rec = null;
   let active = false;
   let continuous = false;
@@ -226,6 +266,16 @@ export function createVoiceSession({
   let startedAt = 0;
   let fatalError = false;
   let failingOver = false;
+
+  function whisperModelName() {
+    return listenLang === "en" ? "Whisper EN (base.en)" : "PhoWhisper VI";
+  }
+
+  function isWhisperReadyForCurrentLang(w) {
+    if (!w) return false;
+    if (typeof w.isReadyFor === "function") return w.isReadyFor(listenLang);
+    return Boolean(w.isReady);
+  }
 
   function clearRestartTimer() {
     if (restartTimer != null) {
@@ -274,25 +324,43 @@ export function createVoiceSession({
       stopListening();
       return;
     }
+    const modelLabel = whisperModelName();
     ui.setEngine(
-      w.isReady
-        ? "Whisper tại chỗ · Bộ hiểu lệnh nội bộ"
-        : "Đang tải Whisper tiếng Việt (lần đầu)…"
+      isWhisperReadyForCurrentLang(w)
+        ? `${modelLabel} · NLU`
+        : replyLang === "en"
+          ? `Loading ${modelLabel} (first time)…`
+          : `Đang tải ${modelLabel} (lần đầu)…`
     );
     void w.start({
       continuous,
+      lang: listenLang,
       isMuted: () => continuous && isTtsSpeaking(),
       onProgress: (pct) => {
-        if (!w.isReady) ui.setEngine(`Đang tải Whisper (${pct}%)…`);
+        if (!isWhisperReadyForCurrentLang(w)) {
+          ui.setEngine(
+            replyLang === "en"
+              ? `Loading ${modelLabel} (${pct}%)…`
+              : `Đang tải ${modelLabel} (${pct}%)…`
+          );
+        }
       },
       onReady: () => {
-        ui.setEngine("Whisper tại chỗ · Bộ hiểu lệnh nội bộ");
+        ui.setEngine(`${whisperModelName()} · NLU`);
         if (active) {
-          ui.setReply(
-            continuous
-              ? 'Whisper sẵn sàng (Luôn nghe) — hãy nói lệnh bất cứ lúc nào (bấm "■ Dừng luôn nghe" để tắt).'
-              : "Whisper sẵn sàng — hãy nói 1 câu lệnh."
-          );
+          if (replyLang === "en") {
+            ui.setReply(
+              continuous
+                ? `${whisperModelName()} ready (Always Listen) — speak anytime.`
+                : `${whisperModelName()} ready — speak one command.`
+            );
+          } else {
+            ui.setReply(
+              continuous
+                ? `${whisperModelName()} sẵn sàng (Luôn nghe) — hãy nói lệnh bất cứ lúc nào (bấm "■ Dừng luôn nghe" để tắt).`
+                : `${whisperModelName()} sẵn sàng — hãy nói 1 câu lệnh.`
+            );
+          }
         }
       },
       onMicActive: (on) => {
@@ -310,7 +378,7 @@ export function createVoiceSession({
       },
       onError: (err) => {
         if (!active) return;
-        ui.setReply("Lỗi Whisper: " + (err?.message || err));
+        ui.setReply((replyLang === "en" ? "Whisper error: " : "Lỗi Whisper: ") + (err?.message || err));
         stopListening();
       },
     });
@@ -328,7 +396,7 @@ export function createVoiceSession({
       else prev?.stop?.();
     } catch {}
     sttBackend = "whisper";
-    writeStoredBackend(storage, "whisper");
+    writeStored(storage, STT_STORAGE_KEY, "whisper");
     onBackendChange?.("whisper");
     ui.setReply(reasonText);
     launchWhisper();
@@ -348,16 +416,52 @@ export function createVoiceSession({
 
     sttBackend = next;
     networkRetries = 0;
-    writeStoredBackend(storage, next);
+    writeStored(storage, STT_STORAGE_KEY, next);
     onBackendChange?.(next);
     ui.setEngine(
       next === "whisper"
-        ? (whisperInstance?.isReady ? "Whisper tại chỗ · Bộ hiểu lệnh nội bộ" : "Whisper tại chỗ (sẽ tải lần đầu)")
+        ? (isWhisperReadyForCurrentLang(whisperInstance)
+            ? `${whisperModelName()} · NLU`
+            : `${whisperModelName()} (tải lần đầu)`)
         : "Bộ hiểu lệnh tại chỗ"
     );
     if (wasActive) {
       startListening(wasContinuous);
     }
+    return true;
+  }
+
+  function setListenLang(next) {
+    if (next !== "en" && next !== "vi") return false;
+    if (listenLang === next) return true;
+
+    const wasActive = active;
+    const wasContinuous = continuous;
+    if (wasActive) stopListening();
+
+    listenLang = next;
+    writeStored(storage, LISTEN_LANG_STORAGE_KEY, next);
+    onLangChange?.({ listenLang, replyLang });
+
+    if (sttBackend === "whisper") {
+      ui.setEngine(
+        isWhisperReadyForCurrentLang(whisperInstance)
+          ? `${whisperModelName()} · NLU`
+          : `${whisperModelName()} (tải lần đầu)`
+      );
+    }
+    if (wasActive) {
+      startListening(wasContinuous);
+    }
+    return true;
+  }
+
+  function setReplyLang(next) {
+    if (next !== "en" && next !== "vi") return false;
+    if (replyLang === next) return true;
+    replyLang = next;
+    writeStored(storage, REPLY_LANG_STORAGE_KEY, next);
+    onLangChange?.({ listenLang, replyLang });
     return true;
   }
 
@@ -374,7 +478,7 @@ export function createVoiceSession({
     networkRetryPending = false;
     startedAt = Date.now();
 
-    inst.lang = "vi-VN";
+    inst.lang = listenLang === "en" ? "en-US" : "vi-VN";
     inst.interimResults = false;
     inst.maxAlternatives = 1;
     inst.continuous = continuous;
@@ -407,30 +511,47 @@ export function createVoiceSession({
       if (e.error === "network") {
         networkRetries += 1;
         if (networkRetries > maxWebSpeechNetworkRetries && failoverToWhisper(
-          "Web Speech không kết nối được — đang chuyển sang Whisper chạy trực tiếp trên trình duyệt…"
+          replyLang === "en"
+            ? `Web Speech disconnected — switching to in-browser ${whisperModelName()}…`
+            : "Web Speech không kết nối được — đang chuyển sang Whisper chạy trực tiếp trên trình duyệt…"
         )) {
           return;
         }
         networkRetryPending = true;
-        ui.setReply("Mất kết nối nhận giọng nói tạm thời — đang thử nối lại…");
+        ui.setReply(
+          replyLang === "en"
+            ? "Temporary speech connection lost — reconnecting…"
+            : "Mất kết nối nhận giọng nói tạm thời — đang thử nối lại…"
+        );
         return;
       }
 
       if ((e.error === "service-not-allowed" || e.error === "language-not-supported") && failoverToWhisper(
-        "Trình duyệt không dùng được Web Speech — đang chuyển sang Whisper chạy trực tiếp trên trình duyệt…"
+        replyLang === "en"
+          ? `Browser blocked Web Speech — switching to in-browser ${whisperModelName()}…`
+          : "Trình duyệt không dùng được Web Speech — đang chuyển sang Whisper chạy trực tiếp trên trình duyệt…"
       )) {
         return;
       }
 
       const why =
-        {
-          "not-allowed": "Chưa cho phép micro. Bấm biểu tượng ổ khóa trên thanh địa chỉ để cấp quyền.",
-          "service-not-allowed": "Trình duyệt chặn dịch vụ nhận giọng nói.",
-          "no-speech": "Không nghe thấy gì.",
-          network: "Nhận giọng nói cần Internet (dịch vụ của trình duyệt).",
-          "audio-capture": "Không tìm thấy micro.",
-          "language-not-supported": "Trình duyệt không hỗ trợ nhận giọng nói tiếng Việt.",
-        }[e.error] || "Lỗi micro: " + e.error;
+        replyLang === "en"
+          ? ({
+              "not-allowed": "Microphone permission denied. Allow mic access in the browser address bar.",
+              "service-not-allowed": "Browser blocked speech recognition service.",
+              "no-speech": "No speech detected.",
+              network: "Speech recognition requires internet access.",
+              "audio-capture": "No microphone found.",
+              "language-not-supported": `Browser does not support ${listenLang === "en" ? "English" : "Vietnamese"} speech recognition.`,
+            }[e.error] || "Microphone error: " + e.error)
+          : ({
+              "not-allowed": "Chưa cho phép micro. Bấm biểu tượng ổ khóa trên thanh địa chỉ để cấp quyền.",
+              "service-not-allowed": "Trình duyệt chặn dịch vụ nhận giọng nói.",
+              "no-speech": "Không nghe thấy gì.",
+              network: "Nhận giọng nói cần Internet (dịch vụ của trình duyệt).",
+              "audio-capture": "Không tìm thấy micro.",
+              "language-not-supported": "Trình duyệt không hỗ trợ nhận giọng nói cho ngôn ngữ này.",
+            }[e.error] || "Lỗi micro: " + e.error);
       ui.setReply(why);
       if (UNRECOVERABLE_ERRORS.has(e.error)) {
         fatalError = true;
@@ -467,7 +588,7 @@ export function createVoiceSession({
         scheduleRestart(true);
       } else {
         stopListening();
-        ui.setReply("Không thể bật micro: " + err.message);
+        ui.setReply((replyLang === "en" ? "Cannot start mic: " : "Không thể bật micro: ") + err.message);
       }
     }
   }
@@ -482,7 +603,11 @@ export function createVoiceSession({
 
   function startListening(keepOn = false) {
     if (sttBackend === "none") {
-      ui.setReply("Trình duyệt này không hỗ trợ nhận giọng nói. Dùng Chrome hoặc Edge, hoặc gõ lệnh vào ô bên dưới.");
+      ui.setReply(
+        replyLang === "en"
+          ? "Speech recognition is unavailable in this browser. Use Chrome/Edge or type a command below."
+          : "Trình duyệt này không hỗ trợ nhận giọng nói. Dùng Chrome hoặc Edge, hoặc gõ lệnh vào ô bên dưới."
+      );
       return;
     }
     const wantContinuous = Boolean(keepOn);
@@ -498,7 +623,11 @@ export function createVoiceSession({
     networkRetryPending = false;
     ui.setListening(true, continuous);
     if (continuous && sttBackend === "webspeech") {
-      ui.setReply('Đang bật Luôn nghe — hãy nói lệnh bất cứ lúc nào (bấm "■ Dừng luôn nghe" để tắt).');
+      ui.setReply(
+        replyLang === "en"
+          ? 'Always Listen is ON — speak commands anytime (click "■ Dừng luôn nghe" to stop).'
+          : 'Đang bật Luôn nghe — hãy nói lệnh bất cứ lúc nào (bấm "■ Dừng luôn nghe" để tắt).'
+      );
     }
     launchRecognition();
   }
@@ -508,11 +637,19 @@ export function createVoiceSession({
     startListening,
     stopListening,
     setSttBackend,
+    setListenLang,
+    setReplyLang,
     get busy() {
       return busy;
     },
     get sttBackend() {
       return sttBackend;
+    },
+    get listenLang() {
+      return listenLang;
+    },
+    get replyLang() {
+      return replyLang;
     },
     notePlaced(part, pos) {
       sceneHost.notePlaced?.(part, pos);
