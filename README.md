@@ -57,8 +57,12 @@ kineverse-web/
 │   ├── unity-scene-host.js     # SceneHost adapter cho Unity WebGL (SendMessage + thao tác Voice)
 │   ├── three-scene-host.js     # SceneHost adapter cho Three.js fallback (hỗ trợ cả lệnh Voice cơ bản)
 │   ├── unity-canvas-input.js   # Tổng hợp Pointer/Mouse/Keyboard trên #unity-canvas cho Unity build cố định
-│   ├── voice-control.js        # Phiên giọng nói (Web Speech API vi-VN + hàng đợi lệnh qua SceneHost)
+│   ├── voice-control.js        # Phiên giọng nói Hybrid (Web Speech + tự chuyển Whisper WASM)
 │   ├── voice-nlu.js            # Bộ phân tích lệnh tiếng Việt tại chỗ (không cần mạng)
+│   ├── whisper-stt.js          # Audio VAD 16kHz + điều phối Whisper chạy trên trình duyệt
+│   ├── whisper-worker.js       # Web Worker nạp Xenova/whisper-tiny (ONNX/WASM, không cần API key)
+│   ├── controls-panel.js       # Quản lý ghim (📌) docked / popup nổi + lưu localStorage
+│   ├── boot-screen.js          # Màn hình chờ Engineering Blueprint HUD 0% -> 100%
 │   ├── gesture-core.js         # Loader nạp Rust WASM + JsFallbackPipeline (OneEuro3D & trung điểm pinch)
 │   ├── camera-hand.js          # MediaPipe Tasks Vision JS (~30 FPS) + vẽ skeleton + Tay giả lập (Synthetic)
 │   ├── glove-processor.js      # Bộ xử lý găng tay thuần (debounce, hysteresis, calibration, IMU 2 trục)
@@ -364,7 +368,12 @@ Dự án này là ứng dụng thuần tĩnh + Serverless Functions, **không c�
 - **Loại bỏ lỗi `404` console khi chạy thuần client**:
   - `VoiceSession` mặc định chạy bộ hiểu lệnh tại chỗ và không tự động gọi `fetch("/api/voice/status")` gây lỗi 404 trên trình duyệt trừ khi cấu hình tường minh `aiEndpoint` hoặc `askAI`.
 - **Bổ sung tài liệu miền & kiểm thử tự động không cần cài đặt ngoài**:
-  - Thêm `GLOSSARY.md`, `docs/adr/0001-zero-build-native-esm.md`, `docs/adr/0002-unity-webgl-fixed-contract.md`, và 5 bộ test dùng Node built-in (`tests/*.test.js`). Chạy kiểm thử bất kỳ lúc nào bằng:
+  - Thêm `GLOSSARY.md`, `docs/adr/0001-zero-build-native-esm.md`, `docs/adr/0002-unity-webgl-fixed-contract.md`, và bộ test dùng Node built-in (`tests/*.test.js`). Chạy kiểm thử bất kỳ lúc nào bằng:
     ```powershell
     node --test tests/*.test.js
     ```
+- **Ghim thanh điều khiển (`controls-panel.js`) & Màn hình chờ Engineering Blueprint (`boot-screen.js`)**:
+  - Thêm nút **📌 Ghim** trong `#controls-popup`: khi ghim sẽ tự cố định bảng điều khiển sang cột phải (`2 cột` không che khung 3D, lưu trạng thái vào `localStorage`) và không bị đóng khi bấm ra ngoài hoặc nhấn `Esc`.
+  - Thêm màn hình khởi động Blueprint HUD với wireframe Cầu Rồng vẽ dần từ `0% → 100%`, thanh tiến độ 3 chặng chạy song song Rust WASM + Unity WebGL, hiệu ứng shimmer ở 90% và thẻ mẹo 4 chế độ.
+- **Nhận dạng giọng nói Hybrid Web Speech + Whisper WASM (`whisper-stt.js`, `whisper-worker.js`)**:
+  - Tự động dùng Web Speech API khi hoạt động ổn định; nếu trình duyệt (Edge, Brave, Cốc Cốc, mạng chặn Google Speech...) gặp lỗi `network` liên tiếp hoặc `service-not-allowed`, hệ thống tự chuyển sang **Whisper (`Xenova/whisper-tiny`, `q8`, tiếng Việt)** chạy trực tiếp trên trình duyệt qua Web Worker (`numThreads = 1`, tương thích Vercel HTTPS, không cần API key) kèm bộ lọc VAD và chặn echo TTS khi đang đọc phản hồi.

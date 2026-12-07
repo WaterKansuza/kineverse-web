@@ -3,6 +3,7 @@
  * Uses local NLU by default without probing /api/voice/status unless aiEndpoint is explicitly configured.
  */
 import { parseCommand, describe, describeOne, PARTS, partName } from "./voice-nlu.js";
+import { createWhisperStt } from "./whisper-stt.js";
 
 export { describeOne };
 
@@ -35,6 +36,9 @@ export function createVoiceSession({
   SpeechRecognitionCtor = typeof window !== "undefined"
     ? (window.SpeechRecognition || window.webkitSpeechRecognition)
     : null,
+  whisperStt = null,
+  enableWhisperFallback = true,
+  maxWebSpeechNetworkRetries = 1,
   speakFn = null,
   isSpeakingFn = null,
   restartDelayMs = 250,
@@ -186,14 +190,31 @@ export function createVoiceSession({
     "language-not-supported",
   ]);
 
+  let whisperInstance = whisperStt;
+  function canUseWhisper() {
+    if (!enableWhisperFallback) return false;
+    if (whisperInstance) return true;
+    return typeof Worker !== "undefined" && typeof navigator !== "undefined" && Boolean(navigator.mediaDevices?.getUserMedia);
+  }
+  function getWhisperStt() {
+    if (!whisperInstance && canUseWhisper()) {
+      whisperInstance = createWhisperStt();
+    }
+    return whisperInstance;
+  }
+
+  let sttBackend = SpeechRecognitionCtor ? "webspeech" : (canUseWhisper() ? "whisper" : "none");
   let rec = null;
   let active = false;
   let continuous = false;
   let restartTimer = null;
   let audioStarted = false;
   let consecutiveErrors = 0;
+  let networkRetries = 0;
+  let networkRetryPending = false;
   let startedAt = 0;
   let fatalError = false;
+  let failingOver = false;
 
   function clearRestartTimer() {
     if (restartTimer != null) {
@@ -204,13 +225,14 @@ export function createVoiceSession({
 
   function scheduleRestart(useBackoff) {
     clearRestartTimer();
-    if (!active || !continuous) return;
+    if (!active || (!continuous && !networkRetryPending)) return;
     const delay = useBackoff
       ? Math.min(maxBackoffMs, restartDelayMs * Math.pow(2, Math.min(consecutiveErrors, 4)))
       : restartDelayMs;
     restartTimer = setTimeout(() => {
       restartTimer = null;
-      if (active && continuous && !rec) launchRecognition();
+      if (!active || (!continuous && !networkRetryPending)) return;
+      if (sttBackend === "webspeech" && !rec) launchRecognition();
     }, delay);
   }
 
@@ -220,22 +242,98 @@ export function createVoiceSession({
     active = false;
     continuous = false;
     consecutiveErrors = 0;
+    networkRetries = 0;
+    networkRetryPending = false;
     const prev = rec;
     rec = null;
     try {
       if (typeof prev?.abort === "function") prev.abort();
       else prev?.stop?.();
     } catch {}
+    try {
+      whisperInstance?.stop?.();
+    } catch {}
     ui.setMicActive(false);
     ui.setListening(false, false);
   }
 
+  function launchWhisper() {
+    const w = getWhisperStt();
+    if (!w || !active) {
+      stopListening();
+      return;
+    }
+    ui.setEngine(
+      w.isReady
+        ? "Whisper tại chỗ · Bộ hiểu lệnh nội bộ"
+        : "Đang tải Whisper tiếng Việt (lần đầu)…"
+    );
+    void w.start({
+      continuous,
+      isMuted: () => continuous && (isSpeaking || Boolean(isSpeakingFn?.())),
+      onProgress: (pct) => {
+        if (!w.isReady) ui.setEngine(`Đang tải Whisper (${pct}%)…`);
+      },
+      onReady: () => {
+        ui.setEngine("Whisper tại chỗ · Bộ hiểu lệnh nội bộ");
+        if (active) {
+          ui.setReply(
+            continuous
+              ? 'Whisper sẵn sàng (Luôn nghe) — hãy nói lệnh bất cứ lúc nào (bấm "■ Dừng luôn nghe" để tắt).'
+              : "Whisper sẵn sàng — hãy nói 1 câu lệnh."
+          );
+        }
+      },
+      onMicActive: (on) => {
+        if (active) ui.setMicActive(on);
+      },
+      onTranscript: (text) => {
+        if (active && text) void handle(text);
+      },
+      onEnd: () => {
+        if (!active) return;
+        active = false;
+        continuous = false;
+        ui.setMicActive(false);
+        ui.setListening(false, false);
+      },
+      onError: (err) => {
+        if (!active) return;
+        ui.setReply("Lỗi Whisper: " + (err?.message || err));
+        stopListening();
+      },
+    });
+  }
+
+  function failoverToWhisper(reasonText) {
+    if (!canUseWhisper()) return false;
+    failingOver = true;
+    clearRestartTimer();
+    networkRetryPending = false;
+    const prev = rec;
+    rec = null;
+    try {
+      if (typeof prev?.abort === "function") prev.abort();
+      else prev?.stop?.();
+    } catch {}
+    sttBackend = "whisper";
+    ui.setReply(reasonText);
+    launchWhisper();
+    failingOver = false;
+    return true;
+  }
+
   function launchRecognition() {
     if (!active) return;
+    if (sttBackend === "whisper") {
+      launchWhisper();
+      return;
+    }
     const inst = new SpeechRecognitionCtor();
     rec = inst;
     audioStarted = false;
     fatalError = false;
+    networkRetryPending = false;
     startedAt = Date.now();
 
     inst.lang = "vi-VN";
@@ -247,6 +345,7 @@ export function createVoiceSession({
       if (rec !== inst) return;
       audioStarted = true;
       consecutiveErrors = 0;
+      networkRetries = 0;
       if (active) ui.setMicActive(true);
     };
     inst.onaudioend = () => {
@@ -263,13 +362,28 @@ export function createVoiceSession({
       if (finalText) void handle(finalText);
     };
     inst.onerror = (e) => {
-      if (rec !== inst) return;
+      if (rec !== inst || failingOver) return;
       ui.setMicActive(false);
       if (continuous && (e.error === "no-speech" || e.error === "aborted")) return;
-      if (continuous && e.error === "network") {
-        ui.setReply("Mất kết nối nhận giọng nói tạm thời — đang tự nối lại…");
+
+      if (e.error === "network") {
+        networkRetries += 1;
+        if (networkRetries > maxWebSpeechNetworkRetries && failoverToWhisper(
+          "Web Speech không kết nối được — đang chuyển sang Whisper chạy trực tiếp trên trình duyệt…"
+        )) {
+          return;
+        }
+        networkRetryPending = true;
+        ui.setReply("Mất kết nối nhận giọng nói tạm thời — đang thử nối lại…");
         return;
       }
+
+      if ((e.error === "service-not-allowed" || e.error === "language-not-supported") && failoverToWhisper(
+        "Trình duyệt không dùng được Web Speech — đang chuyển sang Whisper chạy trực tiếp trên trình duyệt…"
+      )) {
+        return;
+      }
+
       const why =
         {
           "not-allowed": "Chưa cho phép micro. Bấm biểu tượng ổ khóa trên thanh địa chỉ để cấp quyền.",
@@ -286,16 +400,17 @@ export function createVoiceSession({
       }
     };
     inst.onend = () => {
-      if (rec !== inst) return;
+      if (rec !== inst || failingOver) return;
       ui.setMicActive(false);
       rec = null;
-      if (!active || !continuous || fatalError) {
+      if (!active || fatalError || (!continuous && !networkRetryPending)) {
         active = false;
         continuous = false;
+        networkRetryPending = false;
         ui.setListening(false, false);
         return;
       }
-      const healthy = audioStarted || Date.now() - startedAt >= 1500;
+      const healthy = !networkRetryPending && (audioStarted || Date.now() - startedAt >= 1500);
       if (healthy) {
         consecutiveErrors = 0;
         scheduleRestart(false);
@@ -321,14 +436,14 @@ export function createVoiceSession({
 
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden && active && continuous && !rec && restartTimer == null) {
+      if (!document.hidden && active && continuous && sttBackend === "webspeech" && !rec && restartTimer == null) {
         launchRecognition();
       }
     });
   }
 
   function startListening(keepOn = false) {
-    if (!SpeechRecognitionCtor) {
+    if (sttBackend === "none") {
       ui.setReply("Trình duyệt này không hỗ trợ nhận giọng nói. Dùng Chrome hoặc Edge, hoặc gõ lệnh vào ô bên dưới.");
       return;
     }
@@ -341,8 +456,10 @@ export function createVoiceSession({
     active = true;
     continuous = wantContinuous;
     consecutiveErrors = 0;
+    networkRetries = 0;
+    networkRetryPending = false;
     ui.setListening(true, continuous);
-    if (continuous) {
+    if (continuous && sttBackend === "webspeech") {
       ui.setReply('Đang bật Luôn nghe — hãy nói lệnh bất cứ lúc nào (bấm "■ Dừng luôn nghe" để tắt).');
     }
     launchRecognition();
@@ -355,10 +472,13 @@ export function createVoiceSession({
     get busy() {
       return busy;
     },
+    get sttBackend() {
+      return sttBackend;
+    },
     notePlaced(part, pos) {
       sceneHost.notePlaced?.(part, pos);
     },
-    supported: Boolean(SpeechRecognitionCtor),
+    supported: sttBackend !== "none",
   };
 }
 

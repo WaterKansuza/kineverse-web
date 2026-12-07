@@ -14,6 +14,7 @@ import { PARTS } from "./parts-catalog.js";
 import { createVoiceSession } from "./voice-control.js";
 import { LabController } from "./lab-controller.js";
 import { createBootScreen } from "./boot-screen.js";
+import { bindControlsPanel } from "./controls-panel.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -201,30 +202,13 @@ function bindVoice(controller, sceneHost) {
 }
 
 function bindControlsPopup() {
-  const toggle = $("controls-toggle");
-  const popup = $("controls-popup");
-  if (!toggle || !popup) return;
-  const setOpen = (open) => {
-    popup.hidden = !open;
-    toggle.setAttribute("aria-expanded", String(open));
-  };
-  toggle.addEventListener("click", () => setOpen(popup.hidden));
-  document.addEventListener("pointerdown", (e) => {
-    if (!popup.hidden && !popup.contains(e.target) && !toggle.contains(e.target)) {
-      setOpen(false);
-    }
+  bindControlsPanel({
+    toggleBtn: $("controls-toggle"),
+    closeBtn: $("controls-close"),
+    pinBtn: $("controls-pin"),
+    popupEl: $("controls-popup"),
+    onLayoutChange: () => window.dispatchEvent(new Event("resize")),
   });
-  window.addEventListener(
-    "keydown",
-    (e) => {
-      if (e.key !== "Escape" || popup.hidden || document.body.classList.contains("unity-expanded")) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      setOpen(false);
-      toggle.focus();
-    },
-    true
-  );
 }
 
 async function bootSceneHost(unityCanvas, sceneHostEl, onProgressUpdate, bootScreen) {

@@ -215,7 +215,7 @@ test("continuous voice stays ON and retries across transient network, aborted, r
   instances[0].onend();
   await new Promise((r) => setTimeout(r, 25));
   assert.equal(instances.length, 2);
-  assert.match(ui.reply, /tự nối lại/);
+  assert.match(ui.reply, /nối lại/);
 
   // 2nd instance hits aborted + rapid onend -> stays ON and retries -> 3rd throws in start() -> retries to 4th!
   instances[1].onerror({ error: "aborted" });
@@ -291,4 +291,123 @@ test("continuous voice ignores TTS echo while speaking and resumes afterwards", 
   assert.equal(executed[0].type, "rotate");
 
   voice.stopListening();
+});
+
+function createFakeWhisperStt() {
+  const stt = {
+    isReady: false,
+    isRunning: false,
+    startCalls: [],
+    stopCalls: 0,
+    callbacks: null,
+    async start(cb) {
+      stt.isRunning = true;
+      stt.callbacks = cb;
+      stt.startCalls.push({ continuous: cb.continuous });
+    },
+    stop() {
+      stt.isRunning = false;
+      stt.stopCalls += 1;
+    },
+    emitReady() {
+      stt.isReady = true;
+      stt.callbacks?.onReady?.();
+    },
+    emitTranscript(text) {
+      stt.callbacks?.onTranscript?.(text);
+    },
+    emitEnd() {
+      stt.isRunning = false;
+      stt.callbacks?.onEnd?.();
+    },
+  };
+  return stt;
+}
+
+test("hybrid voice fails over from Web Speech to Whisper after persistent network error in continuous mode", async () => {
+  const ui = makeUiStub();
+  const listeningCalls = [];
+  ui.setListening = (on, keepOn) => listeningCalls.push([on, keepOn]);
+  const instances = [];
+  const whisper = createFakeWhisperStt();
+  const executed = [];
+
+  const voice = createVoiceSession({
+    sceneHost: {
+      async performVoiceAction(a) {
+        executed.push(a);
+      },
+    },
+    ui,
+    SpeechRecognitionCtor: createFakeSpeechRecognitionClass(instances),
+    whisperStt: whisper,
+    maxWebSpeechNetworkRetries: 1,
+    restartDelayMs: 5,
+    speakFn: () => {},
+  });
+
+  assert.equal(voice.sttBackend, "webspeech");
+  voice.startListening(true);
+
+  // 1st network error retries Web Speech once
+  instances[0].onerror({ error: "network" });
+  instances[0].onend();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(instances.length, 2);
+  assert.equal(voice.sttBackend, "webspeech");
+
+  // 2nd network error switches permanently to Whisper while keeping continuous listening ON
+  instances[1].onerror({ error: "network" });
+  assert.equal(voice.sttBackend, "whisper");
+  assert.equal(whisper.startCalls.length, 1);
+  assert.equal(whisper.startCalls[0].continuous, true);
+  assert.deepEqual(listeningCalls, [[true, true]]);
+
+  whisper.emitReady();
+  whisper.emitTranscript("xoay 90 độ");
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(executed.length, 1);
+  assert.equal(executed[0].type, "rotate");
+
+  // Explicit stop shuts down Whisper cleanly
+  voice.stopListening();
+  assert.equal(whisper.stopCalls, 1);
+  assert.deepEqual(listeningCalls, [
+    [true, true],
+    [false, false],
+  ]);
+});
+
+test("hybrid voice uses Whisper directly when SpeechRecognition is unavailable and on service-not-allowed", async () => {
+  const ui1 = makeUiStub();
+  const whisper1 = createFakeWhisperStt();
+  const voiceNoWs = createVoiceSession({
+    sceneHost: { async performVoiceAction() {} },
+    ui: ui1,
+    SpeechRecognitionCtor: null,
+    whisperStt: whisper1,
+    speakFn: () => {},
+  });
+  assert.equal(voiceNoWs.supported, true);
+  assert.equal(voiceNoWs.sttBackend, "whisper");
+  voiceNoWs.startListening(false);
+  assert.equal(whisper1.startCalls.length, 1);
+  assert.equal(whisper1.startCalls[0].continuous, false);
+  whisper1.emitEnd();
+
+  const ui2 = makeUiStub();
+  const instances = [];
+  const whisper2 = createFakeWhisperStt();
+  const voiceBlocked = createVoiceSession({
+    sceneHost: { async performVoiceAction() {} },
+    ui: ui2,
+    SpeechRecognitionCtor: createFakeSpeechRecognitionClass(instances),
+    whisperStt: whisper2,
+    speakFn: () => {},
+  });
+  voiceBlocked.startListening(true);
+  instances[0].onerror({ error: "service-not-allowed" });
+  assert.equal(voiceBlocked.sttBackend, "whisper");
+  assert.equal(whisper2.startCalls.length, 1);
+  voiceBlocked.stopListening();
 });
