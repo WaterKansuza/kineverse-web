@@ -1,10 +1,10 @@
 {
-  "loaderUrl": "./unity-build/Build/unity-build.loader.js",
+  "loaderUrl": "./unity-build/Build/SpaceMotion-WebGL-temp.loader.js",
   "config": {
     "arguments": [],
-    "dataUrl": "./unity-build/Build/unity-build.data.br",
-    "frameworkUrl": "./unity-build/Build/unity-build.framework.js.br",
-    "codeUrl": "./unity-build/Build/unity-build.wasm.br",
+    "dataUrl": "./unity-build/Build/SpaceMotion-WebGL-temp.data.br",
+    "frameworkUrl": "./unity-build/Build/SpaceMotion-WebGL-temp.framework.js.br",
+    "codeUrl": "./unity-build/Build/SpaceMotion-WebGL-temp.wasm.br",
     "streamingAssetsUrl": "./unity-build/StreamingAssets",
     "companyName": "DefaultCompany",
     "productName": "Lap NCKH",

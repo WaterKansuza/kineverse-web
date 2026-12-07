@@ -52,12 +52,12 @@
       }
 
       var buildUrl = "Build";
-      var loaderUrl = buildUrl + "/unity-build.loader.js";
+      var loaderUrl = buildUrl + "/SpaceMotion-WebGL-temp.loader.js";
       var config = {
         arguments: [],
-        dataUrl: buildUrl + "/unity-build.data.br",
-        frameworkUrl: buildUrl + "/unity-build.framework.js.br",
-        codeUrl: buildUrl + "/unity-build.wasm.br",
+        dataUrl: buildUrl + "/SpaceMotion-WebGL-temp.data.br",
+        frameworkUrl: buildUrl + "/SpaceMotion-WebGL-temp.framework.js.br",
+        codeUrl: buildUrl + "/SpaceMotion-WebGL-temp.wasm.br",
         streamingAssetsUrl: "StreamingAssets",
         companyName: "DefaultCompany",
         productName: "Lap NCKH",
@@ -116,6 +116,7 @@
         createUnityInstance(canvas, config, (progress) => {
           document.querySelector("#unity-progress-bar-full").style.width = 100 * progress + "%";
               }).then((unityInstance) => {
+                window.unityInstance = unityInstance;
                 document.querySelector("#unity-loading-bar").style.display = "none";
                 document.querySelector("#unity-fullscreen-button").onclick = () => {
                   unityInstance.SetFullscreen(1);
@@ -129,5 +130,6 @@
       document.body.appendChild(script);
 
     </script>
+  <script src="core-link.js"></script>
   </body>
 </html>
