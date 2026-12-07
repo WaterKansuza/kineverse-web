@@ -165,9 +165,13 @@ function bindVoice(controller, sceneHost) {
       setEngine: (t) => { $("voice-engine").textContent = t; },
       setMicActive: (active) => { $("mic-indicator").hidden = !active; },
       setListening: (on, keepOn) => {
-        btn.classList.toggle("listening", on);
-        btn.textContent = on ? "■ Dừng nghe" : "🎤 Nói (F2)";
-        cont.classList.toggle("active", Boolean(on && keepOn));
+        const singleOn = Boolean(on && !keepOn);
+        const contOn = Boolean(on && keepOn);
+        btn.classList.toggle("listening", singleOn);
+        btn.textContent = singleOn ? "■ Dừng nghe" : "🎤 Nói (F2)";
+        cont.classList.toggle("listening", contOn);
+        cont.classList.toggle("active", contOn);
+        cont.textContent = contOn ? "■ Dừng luôn nghe" : "Luôn nghe";
       },
       speakEnabled: () => $("voice-speak").checked,
     },

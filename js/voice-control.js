@@ -36,6 +36,7 @@ export function createVoiceSession({
     ? (window.SpeechRecognition || window.webkitSpeechRecognition)
     : null,
   speakFn = null,
+  restartDelayMs = 300,
 }) {
   let busy = false;
   let queue = Promise.resolve();
@@ -159,18 +160,128 @@ export function createVoiceSession({
     return plan;
   }
 
+  const FATAL_ERRORS = new Set([
+    "not-allowed",
+    "service-not-allowed",
+    "audio-capture",
+    "network",
+    "language-not-supported",
+  ]);
+
   let rec = null;
-  let listening = false;
+  let active = false;
   let continuous = false;
+  let restartTimer = null;
+  let audioStarted = false;
+  let rapidFailures = 0;
+  let startedAt = 0;
+  let fatalError = false;
+
+  function clearRestartTimer() {
+    if (restartTimer != null) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+  }
 
   function stopListening() {
-    ui.setMicActive(false);
+    clearRestartTimer();
+    active = false;
     continuous = false;
+    const prev = rec;
+    rec = null;
     try {
-      rec?.stop();
+      prev?.stop();
     } catch {}
-    listening = false;
+    ui.setMicActive(false);
     ui.setListening(false, false);
+  }
+
+  function launchRecognition() {
+    if (!active) return;
+    const inst = new SpeechRecognitionCtor();
+    rec = inst;
+    audioStarted = false;
+    fatalError = false;
+    startedAt = Date.now();
+
+    inst.lang = "vi-VN";
+    inst.interimResults = false;
+    inst.maxAlternatives = 1;
+    inst.continuous = continuous;
+
+    inst.onaudiostart = () => {
+      if (rec !== inst) return;
+      audioStarted = true;
+      rapidFailures = 0;
+      if (active) ui.setMicActive(true);
+    };
+    inst.onaudioend = () => {
+      if (rec !== inst) return;
+      ui.setMicActive(false);
+    };
+    inst.onresult = (e) => {
+      if (rec !== inst) return;
+      let finalText = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        if (e.results[i].isFinal) finalText += e.results[i][0].transcript;
+      }
+      if (finalText) void handle(finalText);
+    };
+    inst.onerror = (e) => {
+      if (rec !== inst) return;
+      ui.setMicActive(false);
+      if (continuous && e.error === "no-speech") return;
+      const why =
+        {
+          "not-allowed": "Chưa cho phép micro. Bấm biểu tượng ổ khóa trên thanh địa chỉ để cấp quyền.",
+          "service-not-allowed": "Trình duyệt chặn dịch vụ nhận giọng nói.",
+          "no-speech": "Không nghe thấy gì.",
+          network: "Nhận giọng nói cần Internet (dịch vụ của trình duyệt).",
+          "audio-capture": "Không tìm thấy micro.",
+          "language-not-supported": "Trình duyệt không hỗ trợ nhận giọng nói tiếng Việt.",
+        }[e.error] || "Lỗi micro: " + e.error;
+      ui.setReply(why);
+      if (FATAL_ERRORS.has(e.error)) {
+        fatalError = true;
+        continuous = false;
+      }
+    };
+    inst.onend = () => {
+      if (rec !== inst) return;
+      ui.setMicActive(false);
+      rec = null;
+      if (!active || !continuous || fatalError) {
+        active = false;
+        continuous = false;
+        ui.setListening(false, false);
+        return;
+      }
+      if (!audioStarted && Date.now() - startedAt < 1000) {
+        rapidFailures += 1;
+      } else {
+        rapidFailures = 0;
+      }
+      if (rapidFailures >= 2) {
+        active = false;
+        continuous = false;
+        ui.setListening(false, false);
+        ui.setReply("Chế độ Luôn nghe bị trình duyệt ngắt liên tục. Hãy kiểm tra quyền micro/mạng hoặc dùng nút Nói (F2).");
+        return;
+      }
+      clearRestartTimer();
+      restartTimer = setTimeout(() => {
+        restartTimer = null;
+        if (active && continuous) launchRecognition();
+      }, restartDelayMs);
+    };
+
+    try {
+      inst.start();
+    } catch (err) {
+      stopListening();
+      ui.setReply("Không thể bật micro: " + err.message);
+    }
   }
 
   function startListening(keepOn = false) {
@@ -178,48 +289,17 @@ export function createVoiceSession({
       ui.setReply("Trình duyệt này không hỗ trợ nhận giọng nói. Dùng Chrome hoặc Edge, hoặc gõ lệnh vào ô bên dưới.");
       return;
     }
-    if (listening) {
+    const wantContinuous = Boolean(keepOn);
+    if (active) {
+      const wasSameMode = continuous === wantContinuous;
       stopListening();
-      return;
+      if (wasSameMode || !wantContinuous) return;
     }
-    continuous = keepOn;
-    rec = new SpeechRecognitionCtor();
-    rec.lang = "vi-VN";
-    rec.interimResults = false;
-    rec.maxAlternatives = 1;
-    rec.continuous = keepOn;
-    rec.onaudiostart = () => {
-      if (listening) ui.setMicActive(true);
-    };
-    rec.onaudioend = () => ui.setMicActive(false);
-    rec.onresult = (e) => {
-      let finalText = "";
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        if (e.results[i].isFinal) finalText += e.results[i][0].transcript;
-      }
-      if (finalText) void handle(finalText);
-    };
-    rec.onerror = (e) => {
-      ui.setMicActive(false);
-      const why =
-        {
-          "not-allowed": "Chưa cho phép micro. Bấm biểu tượng ổ khóa trên thanh địa chỉ để cấp quyền.",
-          "no-speech": "Không nghe thấy gì.",
-          network: "Nhận giọng nói cần Internet (dịch vụ của trình duyệt).",
-          "audio-capture": "Không tìm thấy micro.",
-        }[e.error] || "Lỗi micro: " + e.error;
-      ui.setReply(why);
-      if (e.error === "not-allowed" || e.error === "audio-capture") continuous = false;
-    };
-    rec.onend = () => {
-      ui.setMicActive(false);
-      listening = false;
-      ui.setListening(false, false);
-      if (continuous) setTimeout(() => continuous && startListening(true), 250);
-    };
-    rec.start();
-    listening = true;
-    ui.setListening(true, keepOn);
+    active = true;
+    continuous = wantContinuous;
+    rapidFailures = 0;
+    ui.setListening(true, continuous);
+    launchRecognition();
   }
 
   return {

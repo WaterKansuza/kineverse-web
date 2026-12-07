@@ -434,7 +434,8 @@ body.unity-expanded { overflow: hidden; background: #000; }
   line-height: 1.45;
 }
 
-#btn-voice.listening {
+#btn-voice.listening,
+#btn-voice-cont.listening {
   background: #dc2626;
   border-color: #dc2626;
   color: #fff;
