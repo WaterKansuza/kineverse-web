@@ -181,6 +181,14 @@ export function createWhisperStt(opts = {}) {
   let sinkNode = null;
   const segmenter = new VoiceActivitySegmenter(opts.vadOptions);
 
+  function resetWorker() {
+    if (worker) {
+      try { worker.terminate?.(); } catch {}
+      worker = null;
+    }
+    workerReady = false;
+  }
+
   function ensureWorker() {
     if (worker) return worker;
     worker = createWorker();
@@ -192,6 +200,7 @@ export function createWhisperStt(opts = {}) {
         workerReady = true;
         callbacks.onReady?.();
       } else if (msg.type === "init_error") {
+        resetWorker();
         callbacks.onError?.(new Error(msg.message || "Whisper init failed"));
       } else if (msg.type === "result") {
         const entry = pending.get(msg.id);
@@ -208,6 +217,7 @@ export function createWhisperStt(opts = {}) {
       }
     };
     worker.onerror = (err) => {
+      resetWorker();
       callbacks.onError?.(new Error(err?.message || "Whisper worker error"));
     };
     worker.postMessage({ type: "init" });
@@ -313,7 +323,13 @@ export function createWhisperStt(opts = {}) {
       sinkNode.connect(audioCtx.destination);
     } catch (err) {
       teardownAudio();
-      callbacks.onError?.(err);
+      const friendly =
+        err?.name === "NotAllowedError"
+          ? new Error("Chưa cho phép micro. Bấm biểu tượng ổ khóa trên thanh địa chỉ để cấp quyền.")
+          : err?.name === "NotFoundError"
+            ? new Error("Không tìm thấy micro trên thiết bị.")
+            : err;
+      callbacks.onError?.(friendly);
     }
   }
 

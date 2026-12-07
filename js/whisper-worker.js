@@ -1,6 +1,7 @@
 /**
  * ES Module Web Worker for Vietnamese Whisper ASR via @huggingface/transformers.
- * Runs single-threaded WASM (numThreads = 1) so no COOP/COEP headers are required on Vercel.
+ * Uses onnx-community/whisper-tiny (q8 with automatic fp32 fallback) and numThreads = 1
+ * so it works on Vercel without COOP/COEP headers.
  */
 
 let pipelinePromise = null;
@@ -15,18 +16,30 @@ async function ensurePipeline() {
     }
 
     const fileProgress = new Map();
-    const transcriber = await pipeline("automatic-speech-recognition", "Xenova/whisper-tiny", {
-      dtype: "q8",
-      progress_callback: (info) => {
-        if (!info) return;
-        if (info.status === "progress" && info.file && typeof info.progress === "number") {
-          fileProgress.set(info.file, info.progress);
-          const vals = [...fileProgress.values()];
-          const avg = vals.reduce((a, b) => a + b, 0) / Math.max(1, vals.length);
-          self.postMessage({ type: "progress", percent: Math.round(avg), file: info.file });
-        }
-      },
-    });
+    const onProgress = (info) => {
+      if (!info) return;
+      if (info.status === "progress" && info.file && typeof info.progress === "number") {
+        fileProgress.set(info.file, info.progress);
+        const vals = [...fileProgress.values()];
+        const avg = vals.reduce((a, b) => a + b, 0) / Math.max(1, vals.length);
+        self.postMessage({ type: "progress", percent: Math.round(avg), file: info.file });
+      }
+    };
+
+    let transcriber;
+    try {
+      transcriber = await pipeline("automatic-speech-recognition", "onnx-community/whisper-tiny", {
+        dtype: "q8",
+        progress_callback: onProgress,
+      });
+    } catch {
+      fileProgress.clear();
+      transcriber = await pipeline("automatic-speech-recognition", "onnx-community/whisper-tiny", {
+        dtype: "fp32",
+        progress_callback: onProgress,
+      });
+    }
+
     self.postMessage({ type: "ready" });
     return transcriber;
   })().catch((err) => {

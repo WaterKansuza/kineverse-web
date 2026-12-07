@@ -411,3 +411,79 @@ test("hybrid voice uses Whisper directly when SpeechRecognition is unavailable a
   assert.equal(whisper2.startCalls.length, 1);
   voiceBlocked.stopListening();
 });
+
+test("regression: onaudiostart before network error does not reset networkRetries and fails over to Whisper", async () => {
+  const ui = makeUiStub();
+  const instances = [];
+  const whisper = createFakeWhisperStt();
+  const store = new Map();
+  const storage = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => store.set(k, v),
+  };
+
+  const voice = createVoiceSession({
+    sceneHost: { async performVoiceAction() {} },
+    ui,
+    SpeechRecognitionCtor: createFakeSpeechRecognitionClass(instances),
+    whisperStt: whisper,
+    maxWebSpeechNetworkRetries: 1,
+    restartDelayMs: 5,
+    storage,
+    speakFn: () => {},
+  });
+
+  voice.startListening(true);
+  // Real browser sequence: mic opens (onaudiostart), then cloud socket fails (network)
+  instances[0].onaudiostart();
+  instances[0].onerror({ error: "network" });
+  instances[0].onend();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(instances.length, 2);
+  assert.equal(voice.sttBackend, "webspeech");
+
+  // Second attempt also opens mic (onaudiostart) then fails with network -> MUST fail over to Whisper
+  instances[1].onaudiostart();
+  instances[1].onerror({ error: "network" });
+  assert.equal(voice.sttBackend, "whisper");
+  assert.equal(whisper.startCalls.length, 1);
+  assert.equal(store.get("kineverse.sttBackend"), "whisper");
+
+  voice.stopListening();
+});
+
+test("setSttBackend switches live while active and persists preference in storage", () => {
+  const ui = makeUiStub();
+  const instances = [];
+  const whisper = createFakeWhisperStt();
+  const backendEvents = [];
+  const store = new Map();
+  const storage = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => store.set(k, v),
+  };
+
+  const voice = createVoiceSession({
+    sceneHost: { async performVoiceAction() {} },
+    ui,
+    SpeechRecognitionCtor: createFakeSpeechRecognitionClass(instances),
+    whisperStt: whisper,
+    onBackendChange: (b) => backendEvents.push(b),
+    storage,
+    speakFn: () => {},
+  });
+
+  voice.startListening(true);
+  assert.equal(voice.sttBackend, "webspeech");
+
+  // Manual toggle while active stops Web Speech and starts Whisper in continuous mode
+  assert.equal(voice.setSttBackend("whisper"), true);
+  assert.equal(voice.sttBackend, "whisper");
+  assert.equal(instances[0].aborted, true);
+  assert.equal(whisper.startCalls.length, 1);
+  assert.equal(whisper.startCalls[0].continuous, true);
+  assert.equal(store.get("kineverse.sttBackend"), "whisper");
+  assert.deepEqual(backendEvents, ["webspeech", "whisper"]);
+
+  voice.stopListening();
+});

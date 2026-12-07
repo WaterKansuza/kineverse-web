@@ -48,7 +48,8 @@ kineverse-web/
 │
 ├── api/                        # Vercel Serverless Functions (Node.js)
 │   ├── models.js               # GET /api/models — danh sách mô hình & 8 chi tiết lắp ghép
-│   └── experiment.js           # GET/POST /api/experiment — nhận & tóm tắt log thực nghiệm NCKH
+│   ├── experiment.js           # GET/POST /api/experiment — nhận & tóm tắt log thực nghiệm NCKH
+│   └── tts.js                  # GET/POST /api/tts — đọc tiếng Việt (vi-VN-HoaiMyNeural + Google TTS fallback)
 │
 ├── js/                         # Logic điều phối Frontend (thuần ES Modules, không cần bundler)
 │   ├── app.js                  # Lớp vỏ DOM mỏng gắn sự kiện giao diện & popup điều khiển
@@ -59,8 +60,9 @@ kineverse-web/
 │   ├── unity-canvas-input.js   # Tổng hợp Pointer/Mouse/Keyboard trên #unity-canvas cho Unity build cố định
 │   ├── voice-control.js        # Phiên giọng nói Hybrid (Web Speech + tự chuyển Whisper WASM)
 │   ├── voice-nlu.js            # Bộ phân tích lệnh tiếng Việt tại chỗ (không cần mạng)
+│   ├── vietnamese-tts.js       # Trình phát đọc to tiếng Việt (/api/tts + cache Blob URL + chặn echo mic)
 │   ├── whisper-stt.js          # Audio VAD 16kHz + điều phối Whisper chạy trên trình duyệt
-│   ├── whisper-worker.js       # Web Worker nạp Xenova/whisper-tiny (ONNX/WASM, không cần API key)
+│   ├── whisper-worker.js       # Web Worker nạp onnx-community/whisper-tiny (q8 -> fp32 fallback)
 │   ├── controls-panel.js       # Quản lý ghim (📌) docked / popup nổi + lưu localStorage
 │   ├── boot-screen.js          # Màn hình chờ Engineering Blueprint HUD 0% -> 100%
 │   ├── gesture-core.js         # Loader nạp Rust WASM + JsFallbackPipeline (OneEuro3D & trung điểm pinch)
@@ -376,4 +378,6 @@ Dự án này là ứng dụng thuần tĩnh + Serverless Functions, **không c�
   - Thêm nút **📌 Ghim** trong `#controls-popup`: khi ghim sẽ tự cố định bảng điều khiển sang cột phải (`2 cột` không che khung 3D, lưu trạng thái vào `localStorage`) và không bị đóng khi bấm ra ngoài hoặc nhấn `Esc`.
   - Thêm màn hình khởi động Blueprint HUD với wireframe Cầu Rồng vẽ dần từ `0% → 100%`, thanh tiến độ 3 chặng chạy song song Rust WASM + Unity WebGL, hiệu ứng shimmer ở 90% và thẻ mẹo 4 chế độ.
 - **Nhận dạng giọng nói Hybrid Web Speech + Whisper WASM (`whisper-stt.js`, `whisper-worker.js`)**:
-  - Tự động dùng Web Speech API khi hoạt động ổn định; nếu trình duyệt (Edge, Brave, Cốc Cốc, mạng chặn Google Speech...) gặp lỗi `network` liên tiếp hoặc `service-not-allowed`, hệ thống tự chuyển sang **Whisper (`Xenova/whisper-tiny`, `q8`, tiếng Việt)** chạy trực tiếp trên trình duyệt qua Web Worker (`numThreads = 1`, tương thích Vercel HTTPS, không cần API key) kèm bộ lọc VAD và chặn echo TTS khi đang đọc phản hồi.
+  - Sửa lỗi `onaudiostart` xóa `networkRetries` khiến Web Speech lặp vô hạn khi mất kết nối Google Speech; tự động chuyển sang **Whisper (`onnx-community/whisper-tiny`, tự fallback `q8` → `fp32`, tiếng Việt)** qua Web Worker (`numThreads = 1`, tương thích Vercel HTTPS, không cần API key), lưu backend hoạt động vào `localStorage`, kèm nút chuyển nhanh `STT: Web Speech` / `STT: Whisper`.
+- **Đọc to tiếng Việt tự nhiên (`api/tts.js`, `vietnamese-tts.js`)**:
+  - Bổ sung Vercel Serverless `/api/tts` dùng `edge-tts-universal` (`vi-VN-HoaiMyNeural`) kết hợp fallback Google Translate TTS (`tl=vi`) trả về `audio/mpeg`, kèm cache Blob URL ở client để tránh đọc giọng tiếng Anh khi máy không cài gói giọng `vi-VN`.

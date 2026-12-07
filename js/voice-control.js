@@ -4,8 +4,26 @@
  */
 import { parseCommand, describe, describeOne, PARTS, partName } from "./voice-nlu.js";
 import { createWhisperStt } from "./whisper-stt.js";
+import { createVietnameseTts } from "./vietnamese-tts.js";
 
 export { describeOne };
+
+const STT_STORAGE_KEY = "kineverse.sttBackend";
+
+function readStoredBackend(storage) {
+  try {
+    const val = storage?.getItem?.(STT_STORAGE_KEY);
+    return val === "whisper" || val === "webspeech" ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredBackend(storage, value) {
+  try {
+    storage?.setItem?.(STT_STORAGE_KEY, value);
+  } catch {}
+}
 
 /**
  * @param {{
@@ -30,6 +48,7 @@ export function createVoiceSession({
   sceneHost,
   ui,
   onBusyChange,
+  onBackendChange = null,
   getControlMode = () => "mouse",
   aiEndpoint = null,
   askAI = null,
@@ -39,8 +58,10 @@ export function createVoiceSession({
   whisperStt = null,
   enableWhisperFallback = true,
   maxWebSpeechNetworkRetries = 1,
+  tts = null,
   speakFn = null,
   isSpeakingFn = null,
+  storage = typeof window !== "undefined" ? window.localStorage : null,
   restartDelayMs = 250,
   maxBackoffMs = 3000,
 }) {
@@ -81,26 +102,18 @@ export function createVoiceSession({
     return j;
   }
 
-  let viVoice = null;
-  function pickVoice() {
-    if (typeof speechSynthesis !== "undefined") {
-      viVoice = speechSynthesis.getVoices().find((v) => /^vi/i.test(v.lang)) || null;
-    }
-  }
-  if (typeof window !== "undefined" && "speechSynthesis" in window) {
-    pickVoice();
-    speechSynthesis.onvoiceschanged = pickVoice;
-  }
-
-  let isSpeaking = false;
-  let speakGuardTimer = null;
+  const ttsPlayer =
+    tts ??
+    (speakFn
+      ? null
+      : createVietnameseTts());
 
   function clearSpeakGuard() {
-    if (speakGuardTimer != null) {
-      clearTimeout(speakGuardTimer);
-      speakGuardTimer = null;
-    }
-    isSpeaking = false;
+    ttsPlayer?.stop?.();
+  }
+
+  function isTtsSpeaking() {
+    return Boolean(ttsPlayer?.isSpeaking || isSpeakingFn?.());
   }
 
   function speak(text) {
@@ -108,19 +121,8 @@ export function createVoiceSession({
       if (ui.speakEnabled()) speakFn(text);
       return;
     }
-    if (!ui.speakEnabled() || typeof window === "undefined" || !("speechSynthesis" in window)) return;
-    clearSpeakGuard();
-    speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = "vi-VN";
-    if (viVoice) u.voice = viVoice;
-    u.rate = 1.05;
-    isSpeaking = true;
-    const done = () => clearSpeakGuard();
-    u.onend = done;
-    u.onerror = done;
-    speakGuardTimer = setTimeout(done, Math.max(2000, String(text || "").length * 110));
-    speechSynthesis.speak(u);
+    if (!ui.speakEnabled() || !ttsPlayer) return;
+    void ttsPlayer.speak(text);
   }
 
   async function execute(actions) {
@@ -203,7 +205,16 @@ export function createVoiceSession({
     return whisperInstance;
   }
 
-  let sttBackend = SpeechRecognitionCtor ? "webspeech" : (canUseWhisper() ? "whisper" : "none");
+  const storedBackend = readStoredBackend(storage);
+  let sttBackend =
+    storedBackend === "whisper" && canUseWhisper()
+      ? "whisper"
+      : SpeechRecognitionCtor
+        ? "webspeech"
+        : canUseWhisper()
+          ? "whisper"
+          : "none";
+  onBackendChange?.(sttBackend);
   let rec = null;
   let active = false;
   let continuous = false;
@@ -270,7 +281,7 @@ export function createVoiceSession({
     );
     void w.start({
       continuous,
-      isMuted: () => continuous && (isSpeaking || Boolean(isSpeakingFn?.())),
+      isMuted: () => continuous && isTtsSpeaking(),
       onProgress: (pct) => {
         if (!w.isReady) ui.setEngine(`Đang tải Whisper (${pct}%)…`);
       },
@@ -317,9 +328,36 @@ export function createVoiceSession({
       else prev?.stop?.();
     } catch {}
     sttBackend = "whisper";
+    writeStoredBackend(storage, "whisper");
+    onBackendChange?.("whisper");
     ui.setReply(reasonText);
     launchWhisper();
     failingOver = false;
+    return true;
+  }
+
+  function setSttBackend(next) {
+    if (next !== "webspeech" && next !== "whisper") return false;
+    if (next === "webspeech" && !SpeechRecognitionCtor) return false;
+    if (next === "whisper" && !canUseWhisper()) return false;
+    if (sttBackend === next) return true;
+
+    const wasActive = active;
+    const wasContinuous = continuous;
+    if (wasActive) stopListening();
+
+    sttBackend = next;
+    networkRetries = 0;
+    writeStoredBackend(storage, next);
+    onBackendChange?.(next);
+    ui.setEngine(
+      next === "whisper"
+        ? (whisperInstance?.isReady ? "Whisper tại chỗ · Bộ hiểu lệnh nội bộ" : "Whisper tại chỗ (sẽ tải lần đầu)")
+        : "Bộ hiểu lệnh tại chỗ"
+    );
+    if (wasActive) {
+      startListening(wasContinuous);
+    }
     return true;
   }
 
@@ -345,7 +383,6 @@ export function createVoiceSession({
       if (rec !== inst) return;
       audioStarted = true;
       consecutiveErrors = 0;
-      networkRetries = 0;
       if (active) ui.setMicActive(true);
     };
     inst.onaudioend = () => {
@@ -354,7 +391,8 @@ export function createVoiceSession({
     };
     inst.onresult = (e) => {
       if (rec !== inst) return;
-      if (continuous && (isSpeaking || isSpeakingFn?.())) return;
+      networkRetries = 0;
+      if (continuous && isTtsSpeaking()) return;
       let finalText = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
         if (e.results[i].isFinal) finalText += e.results[i][0].transcript;
@@ -469,6 +507,7 @@ export function createVoiceSession({
     handle,
     startListening,
     stopListening,
+    setSttBackend,
     get busy() {
       return busy;
     },

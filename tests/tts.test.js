@@ -1,0 +1,121 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { splitTtsChunks, synthesizeVietnameseTts } from "../api/tts.js";
+import { createVietnameseTts } from "../js/vietnamese-tts.js";
+
+test("splitTtsChunks preserves Vietnamese sentences cleanly under maxLen", () => {
+  const short = splitTtsChunks("Phóng to đầu rồng 25%.", 180);
+  assert.deepEqual(short, ["Phóng to đầu rồng 25%."]);
+
+  const long = "Phóng to đầu rồng 25%, sau đó xoay đầu rồng 360 độ theo chiều kim đồng hồ, tiếp theo di chuyển thân rồng sang trái rồi đưa về kích thước ban đầu.";
+  const parts = splitTtsChunks(long, 60);
+  assert.ok(parts.length >= 3);
+  for (const p of parts) assert.ok(p.length <= 60);
+});
+
+test("synthesizeVietnameseTts uses Edge Neural first and falls back to Google TTS on error", async () => {
+  const rEdge = await synthesizeVietnameseTts("Xin chào", {
+    synthesizeEdge: async () => Buffer.from("edge-mp3"),
+    fetchGoogle: async () => {
+      throw new Error("should not call google");
+    },
+  });
+  assert.equal(rEdge.provider, "edge-neural");
+  assert.equal(rEdge.voice, "vi-VN-HoaiMyNeural");
+  assert.equal(rEdge.audio.toString(), "edge-mp3");
+
+  const rFallback = await synthesizeVietnameseTts("Xin chào", {
+    synthesizeEdge: async () => {
+      throw new Error("edge blocked");
+    },
+    fetchGoogle: async () => Buffer.from("google-mp3"),
+  });
+  assert.equal(rFallback.provider, "google-tts");
+  assert.equal(rFallback.audio.toString(), "google-mp3");
+
+  await assert.rejects(() => synthesizeVietnameseTts("   "), /Missing text/);
+});
+
+test("createVietnameseTts caches blob URLs on repeated phrases and tracks isSpeaking", async () => {
+  let fetchCount = 0;
+  let urlSeq = 0;
+  const createdUrls = [];
+  const audioEvents = [];
+
+  class FakeAudio {
+    constructor(src) {
+      this.src = src;
+      this.onended = null;
+      this.onerror = null;
+      audioEvents.push(this);
+    }
+    play() {
+      return Promise.resolve();
+    }
+    pause() {}
+  }
+
+  const tts = createVietnameseTts({
+    fetchFn: async () => {
+      fetchCount += 1;
+      return {
+        ok: true,
+        headers: { get: () => "audio/mpeg" },
+        blob: async () => ({ size: 128 }),
+      };
+    },
+    AudioCtor: FakeAudio,
+    speechSynthesisObj: null,
+    createObjectUrl: () => {
+      const u = `blob:tts-${++urlSeq}`;
+      createdUrls.push(u);
+      return u;
+    },
+    revokeObjectUrl: () => {},
+  });
+
+  const p1 = tts.speak("Phóng to đầu rồng");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(tts.isSpeaking, true);
+  assert.equal(fetchCount, 1);
+  audioEvents[0].onended();
+  assert.equal(await p1, true);
+  assert.equal(tts.isSpeaking, false);
+
+  // Repeated phrase uses LRU cache with zero extra fetch
+  const p2 = tts.speak("Phóng to đầu rồng");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fetchCount, 1);
+  assert.equal(tts.isSpeaking, true);
+  audioEvents[1].onended();
+  assert.equal(await p2, true);
+  assert.equal(tts.cacheSize, 1);
+});
+
+test("createVietnameseTts falls back safely when /api/tts returns 500", async () => {
+  let spokenText = null;
+  class FakeUtterance {
+    constructor(t) {
+      this.text = t;
+      this.onend = null;
+    }
+  }
+  const tts = createVietnameseTts({
+    fetchFn: async () => ({ ok: false, status: 500, headers: { get: () => "application/json" } }),
+    AudioCtor: class {},
+    UtteranceCtor: FakeUtterance,
+    speechSynthesisObj: {
+      getVoices: () => [{ lang: "vi-VN", name: "Vietnamese" }],
+      cancel() {},
+      speak(u) {
+        spokenText = u.text;
+        u.onend?.();
+      },
+    },
+  });
+
+  const ok = await tts.speak("Xin chào");
+  assert.equal(ok, true);
+  assert.equal(spokenText, "Xin chào");
+  assert.equal(tts.isSpeaking, false);
+});

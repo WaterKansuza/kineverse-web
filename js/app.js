@@ -150,13 +150,21 @@ function bindPartsTray(controller) {
 function bindVoice(controller, sceneHost) {
   const btn = $("btn-voice");
   const cont = $("btn-voice-cont");
+  const sttBtn = $("btn-voice-stt");
   const panel = $("panel-voice");
   if (!btn || !cont || !panel) return null;
   panel.classList.remove("hidden");
 
+  const syncSttBtn = (backend) => {
+    if (!sttBtn) return;
+    sttBtn.textContent = backend === "whisper" ? "STT: Whisper" : "STT: Web Speech";
+    sttBtn.classList.toggle("active", backend === "whisper");
+  };
+
   const voice = createVoiceSession({
     sceneHost,
     getControlMode: () => controller.source,
+    onBackendChange: syncSttBtn,
     onBusyChange: (b) => {
       panel.classList.toggle("busy", b);
       controller.setVoiceBusy(b);
@@ -178,6 +186,15 @@ function bindVoice(controller, sceneHost) {
       speakEnabled: () => $("voice-speak").checked,
     },
   });
+
+  syncSttBtn(voice.sttBackend);
+  if (sttBtn) {
+    sttBtn.disabled = !voice.supported;
+    sttBtn.onclick = () => {
+      const next = voice.sttBackend === "whisper" ? "webspeech" : "whisper";
+      voice.setSttBackend(next);
+    };
+  }
 
   window.kineverseVoice = voice;
   btn.onclick = () => voice.startListening(false);
