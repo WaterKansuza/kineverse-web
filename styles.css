@@ -449,3 +449,264 @@ body.unity-expanded { overflow: hidden; background: #000; }
 #panel-voice.busy #voice-reply::after {
   content: " ⏳";
 }
+
+/* ---------- Engineering Blueprint Boot Screen ---------- */
+#unity-frame.is-booting .overlay-top,
+#unity-frame.is-booting .overlay-bottom {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.boot-screen {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background-color: #070b14;
+  background-image:
+    radial-gradient(circle at 50% 35%, rgba(56, 189, 248, 0.14), transparent 62%),
+    linear-gradient(rgba(56, 189, 248, 0.06) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.06) 1px, transparent 1px),
+    linear-gradient(rgba(56, 189, 248, 0.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.025) 1px, transparent 1px);
+  background-size: 100% 100%, 80px 80px, 80px 80px, 16px 16px, 16px 16px;
+  opacity: 1;
+  transition: opacity 0.4s ease;
+}
+
+.boot-screen.is-fading {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.boot-card {
+  width: min(620px, 100%);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  border-radius: 16px;
+  background: rgba(15, 23, 42, 0.86);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  padding: 22px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.boot-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.boot-pill {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--accent);
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 999px;
+  padding: 4px 10px;
+}
+
+.boot-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.boot-blueprint {
+  border: 1px solid rgba(56, 189, 248, 0.16);
+  border-radius: 12px;
+  background: rgba(8, 13, 23, 0.72);
+  padding: 10px 12px 6px;
+}
+
+.boot-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 150px;
+}
+
+.boot-wire-path {
+  transition: stroke-dashoffset 0.18s linear;
+}
+
+.boot-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.boot-status {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.boot-percent {
+  font-family: var(--mono);
+  font-size: 26px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+
+.boot-bar-track {
+  height: 9px;
+  border-radius: 999px;
+  background: rgba(30, 41, 59, 0.9);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.boot-bar-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #0284c7, #38bdf8, #10b981);
+  transition: width 0.2s ease-out;
+}
+
+.boot-bar-fill.is-compiling {
+  background-size: 200% 100%;
+  background-image: linear-gradient(90deg, #0284c7 0%, #38bdf8 35%, #a5f3fc 50%, #38bdf8 65%, #10b981 100%);
+  animation: bootShimmer 1.3s linear infinite;
+}
+
+@keyframes bootShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.boot-stages {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.boot-stage {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.65);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.boot-stage-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #475569;
+  flex-shrink: 0;
+}
+
+.boot-stage.is-active {
+  color: var(--text);
+  border-color: rgba(56, 189, 248, 0.4);
+}
+
+.boot-stage.is-active .boot-stage-dot {
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
+}
+
+.boot-stage.is-done {
+  color: var(--ok);
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+.boot-stage.is-done .boot-stage-dot {
+  background: var(--ok);
+}
+
+.boot-tip-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(22, 32, 51, 0.72);
+  padding: 12px 14px;
+}
+
+.boot-tip-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.boot-tip-badge {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-2);
+}
+
+.boot-tip-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.boot-tip-arrow {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  line-height: 1;
+}
+
+.boot-tip-arrow:hover {
+  border-color: var(--accent);
+}
+
+.boot-tip-dots {
+  display: flex;
+  gap: 5px;
+}
+
+.boot-tip-dot {
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  border-radius: 999px;
+  border: 0;
+  background: #475569;
+  cursor: pointer;
+}
+
+.boot-tip-dot.is-active {
+  width: 16px;
+  background: var(--accent);
+}
+
+.boot-tip-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+
+.boot-tip-body {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+@media (max-width: 640px) {
+  .boot-card { padding: 16px; }
+  .boot-stages { grid-template-columns: 1fr; }
+}

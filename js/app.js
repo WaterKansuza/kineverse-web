@@ -13,6 +13,7 @@ import { ThreeSceneHost } from "./three-scene-host.js";
 import { PARTS } from "./parts-catalog.js";
 import { createVoiceSession } from "./voice-control.js";
 import { LabController } from "./lab-controller.js";
+import { createBootScreen } from "./boot-screen.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -226,7 +227,7 @@ function bindControlsPopup() {
   );
 }
 
-async function bootSceneHost(unityCanvas, sceneHostEl, onProgressUpdate) {
+async function bootSceneHost(unityCanvas, sceneHostEl, onProgressUpdate, bootScreen) {
   const unityBridge = new UnityHostBridge({
     onReady: () => {
       $("pill-3d").textContent = "3D: Unity WebGL";
@@ -246,6 +247,7 @@ async function bootSceneHost(unityCanvas, sceneHostEl, onProgressUpdate) {
 
   const unityHost = new UnitySceneHost({ bridge: unityBridge, canvasEl: unityCanvas });
   const hasUnity = await unityHost.boot((p) => {
+    bootScreen?.setUnityProgress(p);
     $("pill-3d").textContent = `Unity WebGL: ${Math.round(p * 100)}%`;
     updateStageUi({ id: "environment", status: "loading", progress: Math.round(p * 100) });
   });
@@ -260,6 +262,7 @@ async function bootSceneHost(unityCanvas, sceneHostEl, onProgressUpdate) {
     return unityHost;
   }
 
+  bootScreen?.markFallback();
   $("pill-3d").textContent = "3D: Three.js Progressive";
   const scene3d = new DragonScene3D(sceneHostEl, {
     onStageStatus: updateStageUi,
@@ -294,13 +297,28 @@ async function init() {
   const sceneHostEl = $("scene-host");
   $("unity-frame").append(dwellRing);
 
-  const gestureCore = await createGestureCore();
-  const pillWasm = $("pill-wasm");
-  pillWasm.textContent = gestureCore.backend === "rust-wasm" ? "Core: Rust WASM" : "Core: JS Fallback";
-  pillWasm.classList.toggle("ok", gestureCore.backend === "rust-wasm");
+  const bootScreen = createBootScreen({
+    frameEl: $("unity-frame"),
+    screenEl: $("boot-screen"),
+  });
 
   let controller = null;
-  const sceneHost = await bootSceneHost(unityCanvas, sceneHostEl, (p) => controller?.updateProgress(p));
+  const gesturePromise = createGestureCore().then((core) => {
+    const pillWasm = $("pill-wasm");
+    pillWasm.textContent = core.backend === "rust-wasm" ? "Core: Rust WASM" : "Core: JS Fallback";
+    pillWasm.classList.toggle("ok", core.backend === "rust-wasm");
+    bootScreen.markWasmReady(core.backend);
+    return core;
+  });
+
+  const sceneHostPromise = bootSceneHost(
+    unityCanvas,
+    sceneHostEl,
+    (p) => controller?.updateProgress(p),
+    bootScreen
+  );
+
+  const [gestureCore, sceneHost] = await Promise.all([gesturePromise, sceneHostPromise]);
 
   const cameraCtrl = new CameraHandController({
     videoEl: $("cam-video"),
@@ -371,6 +389,7 @@ async function init() {
   if (sceneHost.capabilities.partsTray) bindPartsTray(controller);
   bindVoice(controller, sceneHost);
   bindControlsPopup();
+  bootScreen.complete();
 
   document.querySelectorAll(".mode-btn").forEach((b) => {
     b.addEventListener("click", () => controller.setSource(b.dataset.source));

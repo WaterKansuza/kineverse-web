@@ -33,12 +33,75 @@
   </header>
 
   <main class="layout">
-    <section class="viewport-wrap" id="unity-frame">
+    <section class="viewport-wrap is-booting" id="unity-frame">
       <div id="scene-host"></div>
       <canvas id="unity-canvas" class="hidden" tabindex="0"></canvas>
       <div id="mic-indicator" role="status" aria-label="Micro đang nghe" title="Micro đang nghe" hidden></div>
       <button id="unity-fullscreen" class="btn hidden" type="button" aria-pressed="false" title="Ctrl+M">Toàn màn hình</button>
       <div id="hand-cursor"></div>
+
+      <div id="boot-screen" class="boot-screen" role="status" aria-live="polite">
+        <div class="boot-card">
+          <div class="boot-header">
+            <span class="boot-pill">KINEVERSE 3D · VIRTUAL ENGINEERING LAB</span>
+            <span class="boot-sub">NCKH UTT · Mô hình Cầu Rồng (Dragon Bridge)</span>
+          </div>
+
+          <div class="boot-blueprint" aria-hidden="true">
+            <svg viewBox="0 0 520 150" class="boot-svg" fill="none">
+              <!-- Ground & reference axis -->
+              <line x1="20" y1="128" x2="500" y2="128" stroke="rgba(56,189,248,0.22)" stroke-width="1" stroke-dasharray="4 4" />
+              <!-- Bridge deck -->
+              <path class="boot-wire-path" d="M40 94 L480 94 L480 104 L40 104 Z" stroke="#38bdf8" stroke-width="1.8" />
+              <!-- 4 structural piers -->
+              <path class="boot-wire-path" d="M126 104 L138 104 L144 128 L120 128 Z M206 104 L218 104 L224 128 L200 128 Z M302 104 L314 104 L320 128 L296 128 Z M382 104 L394 104 L400 128 L376 128 Z" stroke="#38bdf8" stroke-width="1.6" />
+              <!-- Dragon arch + spine -->
+              <path class="boot-wire-path" d="M98 94 C132 54, 186 50, 224 72 C256 90, 286 56, 328 52 C372 48, 412 68, 444 94" stroke="#f59e0b" stroke-width="2.2" />
+              <path class="boot-wire-path" d="M126 66 C168 42, 208 42, 240 62 C276 82, 314 44, 360 44 C396 44, 424 62, 448 84" stroke="rgba(251,191,36,0.65)" stroke-width="1.3" />
+              <!-- Dragon head & tail silhouettes -->
+              <path class="boot-wire-path" d="M98 94 L76 82 L60 88 L72 98 L94 94 M80 82 L72 68 L88 76 M444 94 L472 78 L462 94 Z" stroke="#fbbf24" stroke-width="1.9" />
+              <!-- Vertical suspension hangers -->
+              <path class="boot-wire-path" d="M150 66 L150 94 M186 58 L186 94 M222 72 L222 94 M296 64 L296 94 M336 52 L336 94 M378 54 L378 94 M414 70 L414 94" stroke="rgba(56,189,248,0.55)" stroke-width="1.2" />
+            </svg>
+          </div>
+
+          <div class="boot-progress-meta">
+            <span id="boot-status" class="boot-status">Đang khởi tạo lõi cử chỉ & tải mô hình 3D...</span>
+            <strong id="boot-percent" class="boot-percent">0%</strong>
+          </div>
+          <div class="boot-bar-track">
+            <div id="boot-bar-fill" class="boot-bar-fill"></div>
+          </div>
+
+          <div class="boot-stages">
+            <div id="boot-stage-wasm" class="boot-stage is-active" data-state="active">
+              <span class="boot-stage-dot"></span>
+              <span>1. Lõi cử chỉ Rust WASM</span>
+            </div>
+            <div id="boot-stage-download" class="boot-stage" data-state="pending">
+              <span class="boot-stage-dot"></span>
+              <span>2. Gói mô hình 3D (~26 MB)</span>
+            </div>
+            <div id="boot-stage-compile" class="boot-stage" data-state="pending">
+              <span class="boot-stage-dot"></span>
+              <span>3. Biên dịch & Dựng cảnh URP</span>
+            </div>
+          </div>
+
+          <div class="boot-tip-card">
+            <div class="boot-tip-top">
+              <span id="boot-tip-badge" class="boot-tip-badge">① Chuột & Bàn phím</span>
+              <div class="boot-tip-nav">
+                <button id="boot-tip-prev" class="boot-tip-arrow" type="button" aria-label="Mẹo trước">‹</button>
+                <div id="boot-tip-dots" class="boot-tip-dots"></div>
+                <button id="boot-tip-next" class="boot-tip-arrow" type="button" aria-label="Mẹo tiếp">›</button>
+              </div>
+            </div>
+            <div id="boot-tip-title" class="boot-tip-title">Thao tác trực tiếp trong không gian 3D</div>
+            <p id="boot-tip-body" class="boot-tip-body">Chuột phải chọn chi tiết · Giữ chuột trái kéo · R + Chuột phải xoay · S + Cuộn thu phóng · Phím M nhìn từ trên.</p>
+          </div>
+        </div>
+      </div>
 
       <div class="overlay-top" id="overlay-top">
         <div class="hud-card stages">
