@@ -28,6 +28,7 @@
       <span id="pill-progress" class="pill ok">Lắp ghép: 0 / 6</span>
       <button id="btn-reset" class="btn">Tách / Reset</button>
       <button id="btn-export" class="btn">Xuất Log</button>
+      <button id="controls-toggle" class="btn" type="button" aria-controls="controls-popup" aria-expanded="false">Điều khiển</button>
     </div>
   </header>
 
@@ -61,7 +62,7 @@
       </div>
     </section>
 
-    <aside class="sidebar">
+    <aside class="sidebar" id="controls-popup" aria-label="Bảng điều khiển" hidden>
       <div class="panel">
         <h3>1. Chọn phương thức điều khiển</h3>
         <div class="mode-tabs">

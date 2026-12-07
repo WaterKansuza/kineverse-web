@@ -78,7 +78,8 @@ html, body {
 .layout {
   height: calc(100vh - 54px);
   display: grid;
-  grid-template-columns: 1fr 350px;
+  position: relative;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .viewport-wrap {
@@ -183,7 +184,16 @@ html, body {
 }
 
 .sidebar {
-  border-left: 1px solid var(--border);
+  position: absolute;
+  z-index: 5;
+  top: 8px;
+  right: 8px;
+  box-sizing: border-box;
+  width: min(360px, calc(100% - 16px));
+  max-height: min(calc(100dvh - 120px), calc(100% - 16px));
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 40px #0008;
   background: var(--surface);
   padding: 14px;
   overflow-y: auto;
@@ -310,10 +320,7 @@ button.btn:hover { filter: brightness(1.1); }
 
 .hidden { display: none !important; }
 
-@media (max-width: 960px) {
-  .layout { grid-template-columns: 1fr; grid-template-rows: 58vh 1fr; height: auto; }
-  .sidebar { border-left: none; border-top: 1px solid var(--border); }
-}
+.sidebar[hidden] { display: none; }
 
 .parts-dwell-ring {
   position: fixed;

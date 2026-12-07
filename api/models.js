@@ -11,7 +11,7 @@ export default function handler(req, res) {
       {
         id: "dragon-bridge",
         name: "Lắp ghép Cầu Rồng (Dragon Bridge)",
-        description: "Mô hình kỹ thuật 7 chi tiết lắp ghép theo trục và lực hút nam châm.",
+        description: "Mô hình kỹ thuật 8 chi tiết lắp ghép theo trục và lực hút nam châm.",
         stages: [
           {
             id: "environment",

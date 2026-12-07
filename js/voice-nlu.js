@@ -6,22 +6,15 @@
  * Trả về null nếu không nhận ra lệnh nào (khi đó có thể nhờ AI ở /api/voice).
  */
 
-// Chi tiết có trong cảnh. index = thứ tự trong khay Parts của Unity (PlaceAtCentre(index)).
-// Muốn thêm mô hình mới (vd. đoàn tàu), thêm tên và các cách gọi vào đây.
-export const PARTS = [
-  { index: 0, name: "mặt cầu 1", aliases: ["mat cau 1", "mat cau mot", "mat cau so 1", "mat cau so mot", "nhip 1", "nhip mot"] },
-  { index: 1, name: "mặt cầu 2", aliases: ["mat cau 2", "mat cau hai", "mat cau so 2", "mat cau so hai", "nhip 2", "nhip hai"] },
-  { index: 2, name: "mặt cầu 3", aliases: ["mat cau 3", "mat cau ba", "mat cau so 3", "mat cau so ba", "nhip 3", "nhip ba"] },
-  { index: 3, name: "mặt cầu 4", aliases: ["mat cau 4", "mat cau bon", "mat cau tu", "mat cau so 4", "mat cau so bon", "nhip 4", "nhip bon"] },
-  { index: 4, name: "trụ cầu", aliases: ["tru cau", "cot cau", "chan cau", "tru"] },
-  { index: 5, name: "đầu rồng", aliases: ["dau rong", "dau con rong"] },
-  { index: 6, name: "thân rồng", aliases: ["than rong", "minh rong", "than con rong", "con rong"] },
-  { index: 7, name: "đuôi rồng", aliases: ["duoi rong", "duoi con rong"] },
-];
-// "mặt cầu" không kèm số -> mặt cầu 1.
-const GENERIC = [{ alias: "mat cau", index: 0 }];
-// Vật được nhắc tới nhưng không có trong cảnh hiện tại.
-const NOT_IN_SCENE = { "toa tau": "toa tàu", "dau tau": "đầu tàu", "doan tau": "đoàn tàu", "con tau": "con tàu", "tau hoa": "tàu hỏa", "xe lua": "xe lửa", "tau": "tàu" };
+import {
+  PARTS,
+  GENERIC_PART_ALIASES as GENERIC,
+  NOT_IN_SCENE_PARTS as NOT_IN_SCENE,
+  partName,
+} from "./parts-catalog.js";
+
+export { PARTS, partName };
+
 const PRONOUNS = ["no", "cai nay", "cai do", "vat nay", "vat do", "vat dang chon", "chi tiet nay", "chi tiet do"];
 
 export function normalize(text) {
@@ -160,7 +153,6 @@ export function parseCommand(text, ctx = {}) {
   return { actions, reply: describe(actions) };
 }
 
-export const partName = i => PARTS.find(p => p.index === i)?.name ?? "vật đang chọn";
 const DIR_VI = { left: "sang trái", right: "sang phải", up: "lên trên", down: "xuống dưới", near: "lại gần", far: "ra xa", cw: "theo chiều kim đồng hồ", ccw: "ngược chiều kim đồng hồ" };
 
 export function describeOne(a) {

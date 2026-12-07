@@ -17,6 +17,7 @@
 7. [Hướng dẫn chạy Local & Deploy lên Vercel](#-hướng-dẫn-chạy-local--deploy-lên-vercel)
 8. [Quy trình cập nhật Rust WASM & Unity WebGL](#-quy-trình-cập-nhật-rust-wasm--unity-webgl)
 9. [Giới hạn kỹ thuật & Lưu ý quan trọng](#-giới-hạn-kỹ-thuật--lưu-ý-quan-trọng)
+10. [Cập nhật & Tối ưu so với bản trước](#-cập-nhật--tối-ưu-so-với-bản-trước)
 
 ---
 
@@ -42,18 +43,37 @@ kineverse-web/
 ├── vercel.json                 # Cấu hình header Brotli (.br), Gzip (.gz), WASM MIME & cache CDN cho Vercel
 ├── .gitignore                  # Bỏ qua unity-build/*_DoNotShip/ và .vercel/
 ├── README.md                   # Tài liệu kỹ thuật chi tiết này
+├── GLOSSARY.md                 # Bảng thuật ngữ miền chuẩn hóa cho toàn repo
+├── docs/adr/                   # Architecture Decision Records (ADR-0001, ADR-0002)
 │
 ├── api/                        # Vercel Serverless Functions (Node.js)
-│   ├── models.js               # GET /api/models — danh sách mô hình & các tầng tải Progressive Loading
+│   ├── models.js               # GET /api/models — danh sách mô hình & 8 chi tiết lắp ghép
 │   └── experiment.js           # GET/POST /api/experiment — nhận & tóm tắt log thực nghiệm NCKH
 │
 ├── js/                         # Logic điều phối Frontend (thuần ES Modules, không cần bundler)
-│   ├── app.js                  # Điểm vào chính: khởi tạo WASM, Unity/Three.js, Camera, Glove, HUD & Export
-│   ├── gesture-core.js         # Loader nạp Rust WASM (pkg/kineverse_core.js) + bản JS Fallback 1:1
+│   ├── app.js                  # Lớp vỏ DOM mỏng gắn sự kiện giao diện & popup điều khiển
+│   ├── lab-controller.js       # Bộ điều phối thuần không phụ thuộc DOM (trọng tài đa phương thức & telemetry)
+│   ├── parts-catalog.js        # Danh mục 8 chi tiết chuẩn hóa dùng chung cho Parts Tray, Voice NLU & API
+│   ├── unity-scene-host.js     # SceneHost adapter cho Unity WebGL (SendMessage + thao tác Voice)
+│   ├── three-scene-host.js     # SceneHost adapter cho Three.js fallback (hỗ trợ cả lệnh Voice cơ bản)
+│   ├── unity-canvas-input.js   # Tổng hợp Pointer/Mouse/Keyboard trên #unity-canvas cho Unity build cố định
+│   ├── voice-control.js        # Phiên giọng nói (Web Speech API vi-VN + hàng đợi lệnh qua SceneHost)
+│   ├── voice-nlu.js            # Bộ phân tích lệnh tiếng Việt tại chỗ (không cần mạng)
+│   ├── gesture-core.js         # Loader nạp Rust WASM + JsFallbackPipeline (OneEuro3D & trung điểm pinch)
 │   ├── camera-hand.js          # MediaPipe Tasks Vision JS (~30 FPS) + vẽ skeleton + Tay giả lập (Synthetic)
-│   ├── glove-serial.js         # Đọc ESP32 qua Web Serial API + Calibration + Glove Mock + 5 sliders
+│   ├── glove-processor.js      # Bộ xử lý găng tay thuần (debounce, hysteresis, calibration, IMU 2 trục)
+│   ├── glove-serial.js         # Adapter Web Serial API (115200 baud) + Glove Mock + 5 sliders
+│   ├── synthetic-mouse.js      # Điều khiển khay Parts Unity bằng cử chỉ tay (extendLeftReach + pinch-drag)
+│   ├── fullscreen.js           # Toàn màn hình Unity giữ tỉ lệ 16:10 + PiP camera preview
 │   ├── unity-bridge.js         # Tự phát hiện & boot Unity WebGL, xử lý PointerLock & SendMessage
 │   └── scene-dragon.js         # Cảnh 3D Three.js Cầu Rồng tải dần theo tầng + Magnetic Snap (fallback)
+│
+├── tests/                      # Bộ kiểm thử tự động Node built-in (`node --test tests/*.test.js`)
+│   ├── parts-catalog-and-nlu.test.js
+│   ├── glove-processor.test.js
+│   ├── gesture-core.test.js
+│   ├── voice-session.test.js
+│   └── lab-controller.test.js
 │
 ├── pkg/                        # Gói Rust WebAssembly biên dịch từ rust-kineverse (wasm-pack --target web)
 │   ├── kineverse_core.js       # Glue JS của wasm-bindgen (xuất WasmHandPipeline)
@@ -65,16 +85,17 @@ kineverse-web/
 ├── models/
 │   └── hand_landmarker.task    # Model MediaPipe HandLandmarker local (~7.8 MB)
 │
-└── unity-build/                # Bản xuất Unity WebGL (KINEVERSE-PROJECT-, Unity 6000.5.6f1 URP)
+└── unity-build/                # Bản xuất Unity WebGL mới nhất (từ feature/voice-control)
     ├── manifest.json           # Cấu hình URL loader, data.br, framework.js.br, wasm.br cho unity-bridge.js
-    ├── index.html              # Trang HTML gốc do Unity sinh ra (tham khảo cấu hình)
-    ├── README.md               # Hướng dẫn thay thế/cập nhật Unity WebGL build
+    ├── core-link.js            # Script liên kết ngữ cảnh khi chạy bản standalone
+    ├── serve.py                # HTTP server thử nghiệm local kèm header Brotli
+    ├── index.html              # Trang HTML gốc do Unity sinh ra
     ├── TemplateData/           # Tài nguyên giao diện mặc định của Unity WebGL
     └── Build/
-        ├── unity-build.loader.js         # (~27 KB)
-        ├── unity-build.data.br           # (~22.0 MB, nén Brotli)
-        ├── unity-build.framework.js.br   # (~66.6 KB, nén Brotli)
-        └── unity-build.wasm.br           # (~6.36 MB, nén Brotli)
+        ├── SpaceMotion-WebGL-temp.loader.js         # (~27 KB)
+        ├── SpaceMotion-WebGL-temp.data.br           # (~19.6 MB, nén Brotli)
+        ├── SpaceMotion-WebGL-temp.framework.js.br   # (~66.6 KB, nén Brotli)
+        └── SpaceMotion-WebGL-temp.wasm.br           # (~6.37 MB, nén Brotli)
 ```
 
 ---
@@ -308,3 +329,42 @@ Dự án này là ứng dụng thuần tĩnh + Serverless Functions, **không c�
 2. **Dữ liệu API `/api/experiment` không lưu vào Database**: Hiện `api/experiment.js` là Serverless endpoint nhẹ nhận POST và trả về JSON tóm tắt để kiểm chứng luồng client–server; file log thực tế được tải thẳng về máy người dùng dạng `.json`. Nếu cần lưu tập trung kết quả của nhiều sinh viên, có thể nối thêm Vercel Postgres / Supabase / Google Sheets trong `api/experiment.js`.
 3. **Nén & Dung lượng Unity WebGL**: Gói `unity-build.data.br` hiện nặng ~`22 MB` (toàn bộ scene được đóng gói chung). Nếu muốn tách tải trước phòng Lab và tải sau từng cụm mô hình thực hành, cần chạy công cụ `Tools > Assembly > Build WebGL Progressive Bundles` trong `KINEVERSE-PROJECT-` để xuất AssetBundles vào `unity-build/StreamingAssets/Bundles/` và gắn `ProgressiveModelLoader` vào scene.
 4. **Hiệu năng khi chạy song song Camera AI + Unity WebGL**: Trên máy cấu hình yếu, chạy đồng thời MediaPipe GPU và Unity WebGL URP trong 1 tab có thể làm giảm FPS; khi thuyết trình không cần Camera AI, nên chuyển về chế độ `① Chuột & Bàn phím` hoặc tắt Camera (`btn-cam-stop`) để đạt FPS tối đa.
+
+---
+
+## 📝 Cập nhật & Tối ưu so với bản trước
+
+### 1. Tính năng & sửa lỗi mới được merge từ `nhomnguoididauutt/kineverse-ai` (`feature/voice-control`, commit `20a835d`)
+
+- **Điều khiển bằng giọng nói tiếng Việt (`voice-control.js`, `voice-nlu.js`)**:
+  - Phân tích lệnh tiếng Việt trực tiếp tại trình duyệt (không cần mạng) với hỗ trợ câu ghép nhiều mệnh đề và đại từ nối tiếp (ví dụ: *"phóng to đầu rồng rồi xoay nó 360 độ"*).
+  - Hỗ trợ phím tắt `F2`, nút **🎤 Nói (F2)**, chế độ **Luôn nghe**, ô nhập lệnh văn bản, chấm đỏ `#mic-indicator` báo trạng thái micro đang thu âm thực tế (`onaudiostart` / `onaudioend`, `interimResults = false`), và đọc phản hồi bằng `speechSynthesis` (`vi-VN`).
+  - Thêm capture-phase keyboard guard trước khi Unity WebGL boot để chặn Unity nuốt phím khi người dùng đang gõ vào ô text.
+- **Bảng điều khiển dạng popup nổi (`#controls-toggle` / `#controls-popup`)**:
+  - Biến thanh sidebar cố định thành popup nổi có nút đóng/mở trên thanh topbar, tự đóng khi click ra ngoài hoặc nhấn `Esc`, giải phóng **100% chiều rộng viewport** cho khung 3D trên cả desktop lẫn màn hình nhỏ.
+- **Cập nhật gói Unity WebGL (`unity-build/`)**:
+  - Đồng bộ toàn bộ `unity-build/` (`SpaceMotion-WebGL-temp.*`) từ nhánh `feature/voice-control`, đồng thời giữ nguyên `unity-build/manifest.json` để cơ chế tự phát hiện và boot Unity WebGL hoạt động trơn tru.
+- **Cải thiện Dwell Click bằng Camera AI trên khay Parts**:
+  - Bổ sung dung sai chống rung tay (`DWELL_SLOP = 28px`, hàm `partsButtonAt`) giúp giữ chọn nút trên giao diện ổn định hơn khi tay hơi dao động.
+
+### 2. Những điểm đã được tối ưu & tái cấu trúc kiến trúc
+
+- **Hợp nhất `SceneHost` seam (`unity-scene-host.js` + `three-scene-host.js`)**:
+  - Loại bỏ toàn bộ các nhánh rẽ `if (appState.unityActive)` rải rác trong `app.js`; tách giao diện hiển thị theo `sceneHost.capabilities`.
+  - Cô lập toàn bộ `SendMessage` và logic tổng hợp `PointerEvent`/`MouseEvent`/`KeyboardEvent` trên `#unity-canvas` vào `unity-canvas-input.js` và `UnitySceneHost`.
+  - Mở rộng Voice Control chạy được cả trên chế độ **Three.js fallback** (`ThreeSceneHost`), đồng thời sửa lỗi các nút công cụ `Move`/`Rotate`/`Scale` và đồng bộ trạng thái chọn chi tiết.
+- **Tách `LabController` thuần không phụ thuộc DOM (`lab-controller.js`)**:
+  - Bổ sung cơ chế **trọng tài đa phương thức**: khi `VoiceSession` đang thực thi chuỗi lệnh (`voiceBusy`), `LabController` tự động tạm dừng chuyển tiếp pointer/lệnh từ Camera và Glove để tránh xung đột thao tác trên Unity (nhả lại ngay khi hoàn tất, vẫn giữ phím thoát nhanh về chuột `Ctrl+Alt+M`).
+- **Chuẩn hóa danh mục 8 chi tiết duy nhất (`parts-catalog.js`)**:
+  - Gom danh sách 8 chi tiết Cầu Rồng về một nguồn chân lý duy nhất dùng chung cho khay Parts, `voice-nlu.js`, `ThreeSceneHost`, `api/models.js` và `api/experiment.js` (khắc phục tình trạng lệch giữa 6 / 7 / 8 chi tiết ở bản trước).
+- **Tối ưu bộ xử lý găng tay `GloveProcessor` (`glove-processor.js` & `glove-serial.js`)**:
+  - Tách phần toán học/trạng thái khỏi Web Serial I/O và đồng hồ hệ thống; bổ sung debounce nhiều khung (`stableFrames`), miễn cooldown cho lệnh an toàn (`RELEASE`, `CANCEL`), loại bỏ lỗi spam gói `MOVE` 0-delta mỗi 40ms khi giữ pinch đứng yên, và hỗ trợ IMU swipe 2 trục (`LEFT`/`RIGHT`/`UP`/`DOWN`) kèm cooldown `700ms`.
+- **Căn chỉnh `JsFallbackPipeline` trong `gesture-core.js`**:
+  - Thay bộ lọc EMA cố định (`0.28/0.72`) bằng bộ lọc `OneEuro3D` khớp tham số Rust (`minCutoff = 0.85, beta = 1.5, dCutoff = 1.0`), dùng trung điểm ngón cái–trỏ cho cả `GRAB` và `RELEASE`, và miễn cooldown cho `CANCEL`.
+- **Loại bỏ lỗi `404` console khi chạy thuần client**:
+  - `VoiceSession` mặc định chạy bộ hiểu lệnh tại chỗ và không tự động gọi `fetch("/api/voice/status")` gây lỗi 404 trên trình duyệt trừ khi cấu hình tường minh `aiEndpoint` hoặc `askAI`.
+- **Bổ sung tài liệu miền & kiểm thử tự động không cần cài đặt ngoài**:
+  - Thêm `GLOSSARY.md`, `docs/adr/0001-zero-build-native-esm.md`, `docs/adr/0002-unity-webgl-fixed-contract.md`, và 5 bộ test dùng Node built-in (`tests/*.test.js`). Chạy kiểm thử bất kỳ lúc nào bằng:
+    ```powershell
+    node --test tests/*.test.js
+    ```

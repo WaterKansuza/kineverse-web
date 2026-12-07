@@ -1,45 +1,46 @@
+/**
+ * Thin DOM event binder for KINEVERSE 3D Virtual Lab.
+ * Delegates orchestration to LabController, 3D ops to SceneHost, and voice to createVoiceSession.
+ */
 import { bindFullscreen } from "./fullscreen.js";
-import { createPartsMouse, extendLeftReach } from "./synthetic-mouse.js";
 import { createGestureCore } from "./gesture-core.js";
 import { CameraHandController } from "./camera-hand.js";
 import { GloveController } from "./glove-serial.js";
 import { DragonScene3D } from "./scene-dragon.js";
 import { UnityHostBridge } from "./unity-bridge.js";
-import { createVoiceControl } from "./voice-control.js";
+import { UnitySceneHost } from "./unity-scene-host.js";
+import { ThreeSceneHost } from "./three-scene-host.js";
+import { PARTS } from "./parts-catalog.js";
+import { createVoiceSession } from "./voice-control.js";
+import { LabController } from "./lab-controller.js";
 
 const $ = (id) => document.getElementById(id);
 
-// Unity WebGL listens to the keyboard on window (capture phase) and cancels keypress,
-// so text boxes on the page would get no characters. Registered before Unity boots,
-// this stops key events aimed at a text field from reaching Unity at all.
+// Unity WebGL listens to keyboard events on window in capture phase and cancels keypresses,
+// starving page text inputs. Register before Unity boots.
 for (const type of ["keydown", "keypress", "keyup"]) {
-  window.addEventListener(type, (e) => {
-    if (e.target instanceof Element && e.target.closest("input[type=text], textarea")) {
-      e.stopImmediatePropagation();
-    }
-  }, true);
+  window.addEventListener(
+    type,
+    (e) => {
+      if (e.target instanceof Element && e.target.closest("input[type=text], textarea")) {
+        e.stopImmediatePropagation();
+      }
+    },
+    true
+  );
 }
 
-const appState = {
-  source: "mouse",
-  unityActive: false,
-  gestureCore: null,
-  cameraCtrl: null,
-  gloveCtrl: null,
-  scene3d: null,
-  unityBridge: null,
-  partsMouse: null,
-  voice: null,
-  computeSamplesUs: [],
-  snapped: 0,
-  total: 6,
-};
+const GUIDES = Object.freeze({
+  mouse:
+    "<strong>Chuột:</strong> Click chọn · Giữ kéo để di chuyển · Shift+Kéo xoay · Cuộn nâng/hạ · Phím M đổi công cụ · R đặt lại.",
+  camera:
+    "<strong>Camera AI:</strong> Xòe tay = kích hoạt · Chỉ trỏ = chọn · Chụm cái+trỏ = nhấc & kéo · 2 ngón = đổi Move/Rotate/Scale · Nắm tay = hủy.",
+  glove:
+    "<strong>Găng tay ESP32:</strong> Kết nối USB Serial 115200 hoặc dùng giả lập / thanh trượt 5 ngón để thử chọn, nhấc & xoay chi tiết.",
+});
 
-const GUIDES = {
-  mouse: "<strong>Chuột:</strong> Click chọn · Giữ kéo để di chuyển · Shift+Kéo xoay · Cuộn nâng/hạ · Phím M đổi công cụ · R đặt lại.",
-  camera: "<strong>Camera AI:</strong> Xòe tay = kích hoạt · Chỉ trỏ = chọn · Chụm cái+trỏ = nhấc & kéo · 2 ngón = đổi Move/Rotate/Scale · Nắm tay = hủy.",
-  glove: "<strong>Găng tay ESP32:</strong> Kết nối USB Serial 115200 hoặc dùng giả lập / thanh trượt 5 ngón để thử chọn, nhấc & xoay chi tiết.",
-};
+const PARTS_BUTTONS = "#parts-toggle:enabled, #parts-list button:enabled";
+const DWELL_SLOP = 28;
 
 const dwellRing = document.createElement("div");
 dwellRing.className = "parts-dwell-ring";
@@ -49,10 +50,7 @@ dwellRing.setAttribute("aria-hidden", "true");
 let dwellTarget = null;
 let dwellStarted = 0;
 let dwellFired = false;
-let partsKeyPending = false;
 
-const PARTS_BUTTONS = "#parts-toggle:enabled, #parts-list button:enabled";
-const DWELL_SLOP = 28; // px: hand jitter tolerance around small buttons
 function partsButtonAt(x, y) {
   const hit = document.elementFromPoint(x, y)?.closest(PARTS_BUTTONS);
   if (hit) return hit;
@@ -70,31 +68,32 @@ function partsButtonAt(x, y) {
   return best;
 }
 
-function updatePartsDwell(pointer, canvasPointer = pointer) {
-  if (!appState.unityActive || !appState.partsMouse) {
+function showDwellRing(x, y, progress, isDwelling) {
+  dwellRing.hidden = false;
+  dwellRing.classList.toggle("is-dwelling", Boolean(isDwelling));
+  dwellRing.style.left = `${x}px`;
+  dwellRing.style.top = `${y}px`;
+  dwellRing.style.setProperty("--progress", `${progress * 360}deg`);
+}
+
+function updatePartsDwell(sceneHost, pointer, canvasPointer = pointer) {
+  if (!sceneHost.capabilities.partsTray || !pointer) {
     dwellRing.hidden = true;
     return false;
   }
-  const point = pointer && document.body.classList.contains("unity-expanded")
-    ? appState.partsMouse.pointAt(pointer)
-    : null;
-  const x = point?.x ?? pointer?.[0] * window.innerWidth;
-  const y = point?.y ?? pointer?.[1] * window.innerHeight;
-  const button = pointer && partsButtonAt(x, y);
+  const expandedPt = document.body.classList.contains("unity-expanded") ? sceneHost.pointAt(pointer) : null;
+  const x = expandedPt?.x ?? pointer[0] * window.innerWidth;
+  const y = expandedPt?.y ?? pointer[1] * window.innerHeight;
+  const button = partsButtonAt(x, y);
   const now = performance.now();
   if (button !== dwellTarget) {
     dwellTarget = button;
     dwellStarted = now;
     dwellFired = false;
   }
-  dwellRing.hidden = !pointer;
-  if (!pointer) return false;
-  dwellRing.classList.toggle("is-dwelling", Boolean(button));
   const progress = button ? Math.min(1, (now - dwellStarted) / 800) : 0;
-  const cursor = button ? { x, y } : appState.partsMouse.pointAt(canvasPointer);
-  dwellRing.style.left = `${cursor.x}px`;
-  dwellRing.style.top = `${cursor.y}px`;
-  dwellRing.style.setProperty("--progress", `${progress * 360}deg`);
+  const cursor = button ? { x, y } : sceneHost.pointAt(canvasPointer) ?? { x, y };
+  showDwellRing(cursor.x, cursor.y, progress, Boolean(button));
   if (progress === 1 && !dwellFired) {
     dwellFired = true;
     button.click();
@@ -102,59 +101,64 @@ function updatePartsDwell(pointer, canvasPointer = pointer) {
   return Boolean(button);
 }
 
-async function toggleUnityParts() {
-  if (partsKeyPending || !appState.partsMouse) return;
-  partsKeyPending = true;
-  appState.partsMouse.toggle();
-  $("unity-canvas").focus({ preventScroll: true });
-  const key = { key: "p", code: "KeyP", keyCode: 80, which: 80, bubbles: true };
-  window.dispatchEvent(new KeyboardEvent("keydown", key));
-  await new Promise((resolve) => setTimeout(resolve, 80));
-  window.dispatchEvent(new KeyboardEvent("keyup", key));
-  partsKeyPending = false;
+function updateStageUi(st) {
+  const el = $("st-" + st.id);
+  if (!el) return;
+  if (st.status === "ready") {
+    el.textContent = "Sẵn sàng ✓";
+    el.className = "done";
+  } else {
+    el.textContent = `${st.progress ?? 0}%`;
+    el.className = "loading";
+  }
 }
 
-function bindParts() {
+function updateHandCursor(controller, sceneHost, pointer, isGrab) {
+  const cursor = $("hand-cursor");
+  if (!pointer || controller.source === "mouse" || sceneHost.capabilities.partsTray) {
+    cursor.style.display = "none";
+    return;
+  }
+  cursor.style.display = "block";
+  cursor.style.left = `${pointer[0] * 100}%`;
+  cursor.style.top = `${pointer[1] * 100}%`;
+  cursor.classList.toggle("grab", Boolean(isGrab));
+}
+
+function bindPartsTray(controller) {
   const toggle = $("parts-toggle");
   const list = $("parts-list");
   toggle.onclick = () => {
     list.hidden = !list.hidden;
     toggle.setAttribute("aria-expanded", String(!list.hidden));
-    void toggleUnityParts();
+    void controller.togglePartsTray();
   };
-
-  const labels = [
-    "Mat cau 1", "Mat cau 2", "Mat cau 3", "Mat cau 4",
-    "Tru cau", "Dau rong", "Than rong", "Duoi rong",
-  ];
   list.replaceChildren();
-  labels.forEach((label, index) => {
+  for (const part of PARTS) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "btn";
-    button.textContent = `${index + 1}. ${label}`;
-    button.onclick = () => {
-      appState.unityBridge.instance.SendMessage("Part Tray", "PlaceAtCentre", index);
-      appState.voice?.notePlaced(index);
-      appState.partsMouse?.close();
-      $("unity-canvas").focus({ preventScroll: true });
-    };
+    button.textContent = `${part.index + 1}. ${part.label}`;
+    button.onclick = () => controller.placePart(part.index);
     list.append(button);
-  });
+  }
   toggle.disabled = false;
 }
 
-function bindVoice() {
+function bindVoice(controller, sceneHost) {
   const btn = $("btn-voice");
   const cont = $("btn-voice-cont");
   const panel = $("panel-voice");
-  if (!btn || !cont || !panel) return;
+  if (!btn || !cont || !panel) return null;
   panel.classList.remove("hidden");
-  appState.voice = createVoiceControl({
-    bridge: appState.unityBridge,
-    canvas: $("unity-canvas"),
-    getControlMode: () => appState.source,
-    onBusyChange: (b) => panel.classList.toggle("busy", b),
+
+  const voice = createVoiceSession({
+    sceneHost,
+    getControlMode: () => controller.source,
+    onBusyChange: (b) => {
+      panel.classList.toggle("busy", b);
+      controller.setVoiceBusy(b);
+    },
     ui: {
       setHeard: (t) => { $("voice-heard").textContent = t; },
       setReply: (t, engine) => { $("voice-reply").textContent = t + (engine === "AI" ? "  (AI)" : ""); },
@@ -168,50 +172,58 @@ function bindVoice() {
       speakEnabled: () => $("voice-speak").checked,
     },
   });
-  window.kineverseVoice = appState.voice;
-  btn.onclick = () => appState.voice.startListening(false);
-  cont.onclick = () => appState.voice.startListening(true);
+
+  window.kineverseVoice = voice;
+  btn.onclick = () => voice.startListening(false);
+  cont.onclick = () => voice.startListening(true);
   btn.disabled = false;
   cont.disabled = false;
+
   $("voice-form").onsubmit = (e) => {
     e.preventDefault();
     const input = $("voice-text");
     const t = input.value;
     input.value = "";
-    appState.voice.handle(t);
+    void voice.handle(t);
   };
   window.addEventListener("keydown", (e) => {
     if (e.code === "F2" && e.isTrusted && !e.repeat) {
       e.preventDefault();
-      appState.voice.startListening(false);
+      voice.startListening(false);
     }
   }, true);
+  return voice;
 }
 
-async function init() {
-  const unityCanvas = $("unity-canvas");
-  const sceneHost = $("scene-host");
-  $("unity-frame").append(dwellRing);
-  appState.partsMouse = createPartsMouse(unityCanvas);
-
-  bindFullscreen({
-    frame: $("unity-frame"),
-    canvas: unityCanvas,
-    button: $("unity-fullscreen"),
-    preview: $("cam-preview"),
-    onResize: () => {
-      appState.partsMouse?.cancel();
-      updatePartsDwell(null);
-    },
+function bindControlsPopup() {
+  const toggle = $("controls-toggle");
+  const popup = $("controls-popup");
+  if (!toggle || !popup) return;
+  const setOpen = (open) => {
+    popup.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+  };
+  toggle.addEventListener("click", () => setOpen(popup.hidden));
+  document.addEventListener("pointerdown", (e) => {
+    if (!popup.hidden && !popup.contains(e.target) && !toggle.contains(e.target)) {
+      setOpen(false);
+    }
   });
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.key !== "Escape" || popup.hidden || document.body.classList.contains("unity-expanded")) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setOpen(false);
+      toggle.focus();
+    },
+    true
+  );
+}
 
-  appState.gestureCore = await createGestureCore();
-  const pillWasm = $("pill-wasm");
-  pillWasm.textContent =
-    appState.gestureCore.backend === "rust-wasm" ? "Core: Rust WASM" : "Core: JS Fallback";
-  pillWasm.classList.toggle("ok", appState.gestureCore.backend === "rust-wasm");
-
-  appState.unityBridge = new UnityHostBridge({
+async function bootSceneHost(unityCanvas, sceneHostEl, onProgressUpdate) {
+  const unityBridge = new UnityHostBridge({
     onReady: () => {
       $("pill-3d").textContent = "3D: Unity WebGL";
       updateStageUi({ id: "environment", status: "ready", progress: 100 });
@@ -228,166 +240,40 @@ async function init() {
     },
   });
 
-  const hasUnity = await appState.unityBridge.tryBoot(unityCanvas, (p) => {
+  const unityHost = new UnitySceneHost({ bridge: unityBridge, canvasEl: unityCanvas });
+  const hasUnity = await unityHost.boot((p) => {
     $("pill-3d").textContent = `Unity WebGL: ${Math.round(p * 100)}%`;
     updateStageUi({ id: "environment", status: "loading", progress: Math.round(p * 100) });
   });
 
   if (hasUnity) {
-    appState.unityActive = true;
     unityCanvas.classList.remove("hidden");
-    sceneHost.classList.add("hidden");
-    $("unity-fullscreen").classList.remove("hidden");
-    $("overlay-top")?.classList.add("with-fullscreen");
-    $("panel-parts")?.classList.remove("hidden");
+    sceneHostEl.classList.add("hidden");
     $("pill-3d").textContent = "3D: Unity WebGL";
     updateStageUi({ id: "environment", status: "ready", progress: 100 });
     if ($("st-bridge").textContent === "Chờ") $("st-bridge").textContent = "Tích hợp sẵn";
     if ($("st-dragon").textContent === "Chờ") $("st-dragon").textContent = "Tích hợp sẵn";
-    bindParts();
-    bindVoice();
-  } else {
-    $("pill-3d").textContent = "3D: Three.js Progressive";
-    appState.scene3d = new DragonScene3D(sceneHost, {
-      onStageStatus: updateStageUi,
-      onProgress: (p) => {
-        appState.snapped = p.snapped;
-        appState.total = p.total;
-        $("pill-progress").textContent = `Lắp ghép: ${p.snapped} / ${p.total}`;
-        $("hud-selected").textContent = p.selected || "Chưa chọn";
-        $("hud-tool").textContent = p.toolMode;
-      },
-      onSelectInfo: (info) => {
-        $("hud-selected").textContent = info.selected || "Chưa chọn";
-        $("hud-tool").textContent = info.toolMode;
-      },
-    });
+    return unityHost;
   }
 
-  appState.cameraCtrl = new CameraHandController({
-    videoEl: $("cam-video"),
-    canvasEl: $("cam-preview"),
-    gestureCore: appState.gestureCore,
-    onStatus: (txt) => ($("cam-status").textContent = txt),
-    onResult: (res) => {
-      $("cam-gesture").textContent = `${res.gesture} (${Math.round((res.confidence || 0) * 100)}%)`;
-      if (typeof res.elapsedUs === "number") {
-        appState.computeSamplesUs.push(res.elapsedUs);
-        if (appState.computeSamplesUs.length > 60) appState.computeSamplesUs.shift();
-        $("cam-us").textContent = `${res.elapsedUs.toFixed(1)} µs`;
-      }
-      updateHandCursor(res.pointer, res.gesture === "PINCH");
-      if (appState.source !== "camera") return;
-
-      if (appState.unityActive) {
-        const pointer = res.raw === "NO_HAND" ? null : res.pointer;
-        const trayPointer = extendLeftReach(pointer);
-        const tray = appState.partsMouse.update(res, trayPointer);
-        if (tray.consumed) {
-          updatePartsDwell(null);
-          if (tray.point) {
-            dwellRing.hidden = false;
-            dwellRing.classList.add("is-dwelling");
-            dwellRing.style.left = `${tray.point.x}px`;
-            dwellRing.style.top = `${tray.point.y}px`;
-            dwellRing.style.setProperty("--progress", `${tray.progress * 360}deg`);
-          }
-          return;
-        }
-        const overParts = updatePartsDwell(pointer, trayPointer);
-        if (trayPointer && !overParts) {
-          appState.unityBridge.sendPointer(trayPointer[0], trayPointer[1]);
-        }
-        for (const ev of res.events || []) {
-          if (overParts && ev.action !== "RELEASE" && ev.action !== "CANCEL") continue;
-          appState.unityBridge.sendCommand({ source: "camera", ...ev });
-        }
-        return;
-      }
-
-      if (res.pointer) {
-        dispatchTo3D({
-          source: "camera",
-          action: "POINTER",
-          position: { x: res.pointer[0], y: res.pointer[1], z: res.pointer[2] || 0 },
-        });
-      }
-      for (const ev of res.events || []) {
-        dispatchTo3D({ source: "camera", ...ev });
-      }
+  $("pill-3d").textContent = "3D: Three.js Progressive";
+  const scene3d = new DragonScene3D(sceneHostEl, {
+    onStageStatus: updateStageUi,
+    onProgress: (p) => {
+      onProgressUpdate?.(p);
+      $("pill-progress").textContent = `Lắp ghép: ${p.snapped} / ${p.total}`;
+      $("hud-selected").textContent = p.selected || "Chưa chọn";
+      $("hud-tool").textContent = p.toolMode;
+    },
+    onSelectInfo: (info) => {
+      $("hud-selected").textContent = info.selected || "Chưa chọn";
+      $("hud-tool").textContent = info.toolMode;
     },
   });
-
-  appState.gloveCtrl = new GloveController({
-    onState: (st) => {
-      if (st.detail) $("glove-status").textContent = st.detail;
-      if (st.gesture) {
-        $("glove-gesture").textContent = `${st.gesture} (${Math.round((st.confidence || 0) * 100)}%)`;
-      }
-    },
-    onEvent: (ev) => {
-      if (appState.source === "glove") {
-        if (ev.position) updateHandCursor([ev.position.x, ev.position.y], ev.action === "GRAB" || ev.action === "MOVE");
-        dispatchTo3D(ev);
-      }
-    },
-  });
-
-  bindUiEvents();
+  return new ThreeSceneHost(scene3d, sceneHostEl);
 }
 
-function updateStageUi(st) {
-  const el = $("st-" + st.id);
-  if (!el) return;
-  if (st.status === "ready") {
-    el.textContent = "Sẵn sàng ✓";
-    el.className = "done";
-  } else {
-    el.textContent = `${st.progress ?? 0}%`;
-    el.className = "loading";
-  }
-}
-
-function updateHandCursor(pointer, isGrab) {
-  const cursor = $("hand-cursor");
-  if (!pointer || appState.source === "mouse" || appState.unityActive) {
-    cursor.style.display = "none";
-    return;
-  }
-  cursor.style.display = "block";
-  cursor.style.left = `${pointer[0] * 100}%`;
-  cursor.style.top = `${pointer[1] * 100}%`;
-  cursor.classList.toggle("grab", Boolean(isGrab));
-}
-
-function dispatchTo3D(ev) {
-  if (appState.unityActive) {
-    if (ev.action === "POINTER" && ev.position) {
-      appState.unityBridge.sendPointer(ev.position.x, ev.position.y);
-      return;
-    }
-    appState.unityBridge.sendCommand(ev);
-    return;
-  }
-  if (ev.action === "POINTER" && ev.position) {
-    appState.scene3d.pointerNorm = { x: ev.position.x, y: ev.position.y };
-    return;
-  }
-  appState.scene3d?.handleAiCommand(ev);
-}
-
-function setSource(src) {
-  if (src !== "mouse" && src !== "camera" && src !== "glove") return;
-  if (appState.source === "camera" && src !== "camera") {
-    if (appState.unityActive) {
-      appState.unityBridge.sendCommand({ source: "camera", action: "RELEASE" });
-    }
-    appState.partsMouse?.cancel();
-    appState.cameraCtrl?.stop();
-    updatePartsDwell(null);
-    $("cam-status").textContent = "Đã tắt camera";
-  }
-  appState.source = src;
+function syncSourceUi(src) {
   document.body.classList.toggle("unity-camera-mode", src === "camera");
   document.querySelectorAll(".mode-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.source === src);
@@ -396,112 +282,168 @@ function setSource(src) {
   $("panel-camera").classList.toggle("hidden", src !== "camera");
   $("panel-glove").classList.toggle("hidden", src !== "glove");
   $("guide-bar").innerHTML = GUIDES[src];
-
-  if (src !== "camera") updateHandCursor(null, false);
-  if (appState.unityActive) appState.unityBridge.setControlMode(src);
-  else appState.scene3d?.setControlSource(src);
+  if (src !== "camera") $("cam-status").textContent = "Đã tắt camera";
 }
 
-function bindUiEvents() {
-  document.querySelectorAll(".mode-btn").forEach((b) => {
-    b.addEventListener("click", () => setSource(b.dataset.source));
+async function init() {
+  const unityCanvas = $("unity-canvas");
+  const sceneHostEl = $("scene-host");
+  $("unity-frame").append(dwellRing);
+
+  const gestureCore = await createGestureCore();
+  const pillWasm = $("pill-wasm");
+  pillWasm.textContent = gestureCore.backend === "rust-wasm" ? "Core: Rust WASM" : "Core: JS Fallback";
+  pillWasm.classList.toggle("ok", gestureCore.backend === "rust-wasm");
+
+  let controller = null;
+  const sceneHost = await bootSceneHost(unityCanvas, sceneHostEl, (p) => controller?.updateProgress(p));
+
+  const cameraCtrl = new CameraHandController({
+    videoEl: $("cam-video"),
+    canvasEl: $("cam-preview"),
+    gestureCore,
+    onStatus: (txt) => ($("cam-status").textContent = txt),
+    onResult: (res) => {
+      $("cam-gesture").textContent = `${res.gesture} (${Math.round((res.confidence || 0) * 100)}%)`;
+      if (typeof res.elapsedUs === "number") {
+        $("cam-us").textContent = `${res.elapsedUs.toFixed(1)} µs`;
+      }
+      updateHandCursor(controller, sceneHost, res.pointer, res.gesture === "PINCH");
+      controller.handleCameraResult(res, {
+        onTrayConsumed: (tray) => {
+          updatePartsDwell(sceneHost, null);
+          if (tray.point) showDwellRing(tray.point.x, tray.point.y, tray.progress, true);
+        },
+        checkDwell: (rawPtr, hostPtr) => updatePartsDwell(sceneHost, rawPtr, hostPtr),
+      });
+    },
   });
 
+  const gloveCtrl = new GloveController({
+    onState: (st) => {
+      if (st.detail) $("glove-status").textContent = st.detail;
+      if (st.gesture) {
+        $("glove-gesture").textContent = `${st.gesture} (${Math.round((st.confidence || 0) * 100)}%)`;
+      }
+    },
+    onEvent: (ev) => {
+      if (controller.handleGloveEvent(ev) && ev.position) {
+        updateHandCursor(controller, sceneHost, [ev.position.x, ev.position.y], ev.action === "GRAB" || ev.action === "MOVE");
+      }
+    },
+  });
+
+  controller = new LabController({
+    sceneHost,
+    cameraCtrl,
+    gloveCtrl,
+    onUiUpdate: ({ source }) => {
+      if (source) {
+        syncSourceUi(source);
+        if (source !== "camera") {
+          updatePartsDwell(sceneHost, null);
+          updateHandCursor(controller, sceneHost, null, false);
+        }
+      }
+    },
+  });
+
+  $("unity-fullscreen").classList.toggle("hidden", !sceneHost.capabilities.fullscreen);
+  $("overlay-top")?.classList.toggle("with-fullscreen", sceneHost.capabilities.fullscreen);
+  $("panel-parts")?.classList.toggle("hidden", !sceneHost.capabilities.partsTray);
+  $("btn-reload-stages")?.classList.toggle("hidden", !sceneHost.capabilities.progressiveReload);
+
+  bindFullscreen({
+    frame: $("unity-frame"),
+    canvas: unityCanvas,
+    button: $("unity-fullscreen"),
+    preview: $("cam-preview"),
+    onResize: () => {
+      controller.cancelTransientInput();
+      updatePartsDwell(sceneHost, null);
+    },
+  });
+
+  if (sceneHost.capabilities.partsTray) bindPartsTray(controller);
+  bindVoice(controller, sceneHost);
+  bindControlsPopup();
+
+  document.querySelectorAll(".mode-btn").forEach((b) => {
+    b.addEventListener("click", () => controller.setSource(b.dataset.source));
+  });
   document.querySelectorAll(".tool-btn").forEach((b) => {
     b.addEventListener("click", () => {
       document.querySelectorAll(".tool-btn").forEach((x) => x.classList.remove("primary"));
       b.classList.add("primary");
-      appState.scene3d?.setToolMode(b.dataset.tool);
+      controller.setToolMode(b.dataset.tool);
     });
   });
 
-  $("btn-reset").addEventListener("click", () => {
-    if (appState.unityActive) appState.unityBridge.sendCommand({ source: appState.source, action: "RESET" });
-    else appState.scene3d?.resetAssembly();
-  });
-
-  $("btn-reload-stages").addEventListener("click", () => {
-    appState.scene3d?.reloadProgressive();
-  });
+  $("btn-reset").addEventListener("click", () => controller.reset());
+  $("btn-reload-stages").addEventListener("click", () => controller.reloadStages());
 
   $("btn-cam-start").addEventListener("click", async () => {
-    if (!appState.cameraCtrl) return;
-    setSource("camera");
+    controller.setSource("camera");
     $("btn-cam-start").disabled = true;
     try {
-      await appState.cameraCtrl.startWebcam();
-      if (appState.source !== "camera") appState.cameraCtrl.stop();
+      await cameraCtrl.startWebcam();
+      if (controller.source !== "camera") cameraCtrl.stop();
     } catch (err) {
-      setSource("mouse");
+      controller.setSource("mouse");
       $("cam-status").textContent = "Lỗi camera: " + err.message;
     } finally {
       $("btn-cam-start").disabled = false;
     }
   });
   $("btn-cam-demo").addEventListener("click", () => {
-    if (!appState.cameraCtrl) return;
-    setSource("camera");
-    appState.cameraCtrl.startSyntheticDemo();
+    controller.setSource("camera");
+    cameraCtrl.startSyntheticDemo();
   });
   $("btn-cam-stop").addEventListener("click", () => {
-    appState.cameraCtrl?.stop();
-    appState.partsMouse?.cancel();
-    updatePartsDwell(null);
+    cameraCtrl.stop();
+    controller.cancelTransientInput();
+    updatePartsDwell(sceneHost, null);
     $("cam-status").textContent = "Đã dừng";
-    updateHandCursor(null, false);
+    updateHandCursor(controller, sceneHost, null, false);
   });
 
   $("btn-glove-serial").addEventListener("click", async () => {
-    setSource("glove");
+    controller.setSource("glove");
     try {
-      await appState.gloveCtrl.connectSerial();
+      await gloveCtrl.connectSerial();
     } catch (err) {
       $("glove-status").textContent = err.message;
     }
   });
   $("btn-glove-mock").addEventListener("click", () => {
-    setSource("glove");
-    appState.gloveCtrl.startMockAuto();
+    controller.setSource("glove");
+    gloveCtrl.startMockAuto();
   });
-  $("btn-glove-cal").addEventListener("click", () => {
-    appState.gloveCtrl.startCalibration(5);
-  });
+  $("btn-glove-cal").addEventListener("click", () => gloveCtrl.startCalibration(5));
 
   const sliders = [...document.querySelectorAll(".f-slider")];
   sliders.forEach((sl) => {
     sl.addEventListener("input", () => {
       sl.nextElementSibling.textContent = `${sl.value}%`;
-      appState.gloveCtrl.stopMock();
-      appState.gloveCtrl.applyManualCurls(sliders.map((s) => Number(s.value) / 100));
+      gloveCtrl.stopMock();
+      gloveCtrl.applyManualCurls(sliders.map((s) => Number(s.value) / 100));
     });
   });
-
   document.querySelectorAll(".preset-glove").forEach((btn) => {
     btn.addEventListener("click", () => {
-      setSource("glove");
-      appState.gloveCtrl.stopMock();
+      controller.setSource("glove");
+      gloveCtrl.stopMock();
       const vals = btn.dataset.curls.split(",").map(Number);
       sliders.forEach((s, i) => {
         s.value = vals[i];
         s.nextElementSibling.textContent = `${vals[i]}%`;
       });
-      appState.gloveCtrl.applyManualCurls(vals.map((v) => v / 100));
+      gloveCtrl.applyManualCurls(vals.map((v) => v / 100));
     });
   });
 
   $("btn-export").addEventListener("click", async () => {
-    const meanUs =
-      appState.computeSamplesUs.length > 0
-        ? appState.computeSamplesUs.reduce((a, b) => a + b, 0) / appState.computeSamplesUs.length
-        : 0;
-    const payload = {
-      source: appState.source,
-      engine: appState.gestureCore?.backend || "unknown",
-      completedSteps: appState.snapped,
-      totalSteps: appState.total,
-      meanComputeUs: +meanUs.toFixed(2),
-      exportedAt: new Date().toISOString(),
-    };
+    const payload = controller.buildTelemetryPayload({ engine: gestureCore.backend });
     try {
       await fetch("./api/experiment", {
         method: "POST",
@@ -518,21 +460,25 @@ function bindUiEvents() {
     URL.revokeObjectURL(url);
   });
 
-  window.addEventListener("keydown", (e) => {
-    if (appState.unityActive && !e.repeat && e.isTrusted && e.code === "KeyP" && !e.target?.closest?.("input, textarea")) {
-      appState.partsMouse?.toggle();
-    }
-    if (e.ctrlKey && e.altKey && e.code === "KeyM") {
-      e.preventDefault();
-      setSource("mouse");
-    }
-  }, true);
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (sceneHost.capabilities.partsTray && !e.repeat && e.isTrusted && e.code === "KeyP" && !e.target?.closest?.("input, textarea")) {
+        void controller.togglePartsTray();
+      }
+      if (e.ctrlKey && e.altKey && e.code === "KeyM") {
+        e.preventDefault();
+        controller.setSource("mouse");
+      }
+    },
+    true
+  );
 
   window.addEventListener("keydown", (e) => {
-    if (e.target.tagName === "INPUT") return;
-    if (e.key === "1") setSource("mouse");
-    else if (e.key === "2") setSource("camera");
-    else if (e.key === "3") setSource("glove");
+    if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+    if (e.key === "1") controller.setSource("mouse");
+    else if (e.key === "2") controller.setSource("camera");
+    else if (e.key === "3") controller.setSource("glove");
   });
 }
 

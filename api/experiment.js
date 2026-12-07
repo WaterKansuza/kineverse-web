@@ -22,7 +22,7 @@ export default function handler(req, res) {
       source: body.source || "unknown",
       engine: body.engine || "rust-wasm",
       completedSteps: Number(body.completedSteps || 0),
-      totalSteps: Number(body.totalSteps || 5),
+      totalSteps: Number(body.totalSteps || 8),
       meanComputeUs: Number(body.meanComputeUs || 0),
     },
   });
