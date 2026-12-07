@@ -36,7 +36,9 @@ export function createVoiceSession({
     ? (window.SpeechRecognition || window.webkitSpeechRecognition)
     : null,
   speakFn = null,
-  restartDelayMs = 300,
+  isSpeakingFn = null,
+  restartDelayMs = 250,
+  maxBackoffMs = 3000,
 }) {
   let busy = false;
   let queue = Promise.resolve();
@@ -86,17 +88,34 @@ export function createVoiceSession({
     speechSynthesis.onvoiceschanged = pickVoice;
   }
 
+  let isSpeaking = false;
+  let speakGuardTimer = null;
+
+  function clearSpeakGuard() {
+    if (speakGuardTimer != null) {
+      clearTimeout(speakGuardTimer);
+      speakGuardTimer = null;
+    }
+    isSpeaking = false;
+  }
+
   function speak(text) {
     if (speakFn) {
       if (ui.speakEnabled()) speakFn(text);
       return;
     }
     if (!ui.speakEnabled() || typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    clearSpeakGuard();
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = "vi-VN";
     if (viVoice) u.voice = viVoice;
     u.rate = 1.05;
+    isSpeaking = true;
+    const done = () => clearSpeakGuard();
+    u.onend = done;
+    u.onerror = done;
+    speakGuardTimer = setTimeout(done, Math.max(2000, String(text || "").length * 110));
     speechSynthesis.speak(u);
   }
 
@@ -160,11 +179,10 @@ export function createVoiceSession({
     return plan;
   }
 
-  const FATAL_ERRORS = new Set([
+  const UNRECOVERABLE_ERRORS = new Set([
     "not-allowed",
     "service-not-allowed",
     "audio-capture",
-    "network",
     "language-not-supported",
   ]);
 
@@ -173,7 +191,7 @@ export function createVoiceSession({
   let continuous = false;
   let restartTimer = null;
   let audioStarted = false;
-  let rapidFailures = 0;
+  let consecutiveErrors = 0;
   let startedAt = 0;
   let fatalError = false;
 
@@ -184,14 +202,29 @@ export function createVoiceSession({
     }
   }
 
+  function scheduleRestart(useBackoff) {
+    clearRestartTimer();
+    if (!active || !continuous) return;
+    const delay = useBackoff
+      ? Math.min(maxBackoffMs, restartDelayMs * Math.pow(2, Math.min(consecutiveErrors, 4)))
+      : restartDelayMs;
+    restartTimer = setTimeout(() => {
+      restartTimer = null;
+      if (active && continuous && !rec) launchRecognition();
+    }, delay);
+  }
+
   function stopListening() {
     clearRestartTimer();
+    clearSpeakGuard();
     active = false;
     continuous = false;
+    consecutiveErrors = 0;
     const prev = rec;
     rec = null;
     try {
-      prev?.stop();
+      if (typeof prev?.abort === "function") prev.abort();
+      else prev?.stop?.();
     } catch {}
     ui.setMicActive(false);
     ui.setListening(false, false);
@@ -213,7 +246,7 @@ export function createVoiceSession({
     inst.onaudiostart = () => {
       if (rec !== inst) return;
       audioStarted = true;
-      rapidFailures = 0;
+      consecutiveErrors = 0;
       if (active) ui.setMicActive(true);
     };
     inst.onaudioend = () => {
@@ -222,6 +255,7 @@ export function createVoiceSession({
     };
     inst.onresult = (e) => {
       if (rec !== inst) return;
+      if (continuous && (isSpeaking || isSpeakingFn?.())) return;
       let finalText = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
         if (e.results[i].isFinal) finalText += e.results[i][0].transcript;
@@ -231,7 +265,11 @@ export function createVoiceSession({
     inst.onerror = (e) => {
       if (rec !== inst) return;
       ui.setMicActive(false);
-      if (continuous && e.error === "no-speech") return;
+      if (continuous && (e.error === "no-speech" || e.error === "aborted")) return;
+      if (continuous && e.error === "network") {
+        ui.setReply("Mất kết nối nhận giọng nói tạm thời — đang tự nối lại…");
+        return;
+      }
       const why =
         {
           "not-allowed": "Chưa cho phép micro. Bấm biểu tượng ổ khóa trên thanh địa chỉ để cấp quyền.",
@@ -242,7 +280,7 @@ export function createVoiceSession({
           "language-not-supported": "Trình duyệt không hỗ trợ nhận giọng nói tiếng Việt.",
         }[e.error] || "Lỗi micro: " + e.error;
       ui.setReply(why);
-      if (FATAL_ERRORS.has(e.error)) {
+      if (UNRECOVERABLE_ERRORS.has(e.error)) {
         fatalError = true;
         continuous = false;
       }
@@ -257,31 +295,36 @@ export function createVoiceSession({
         ui.setListening(false, false);
         return;
       }
-      if (!audioStarted && Date.now() - startedAt < 1000) {
-        rapidFailures += 1;
+      const healthy = audioStarted || Date.now() - startedAt >= 1500;
+      if (healthy) {
+        consecutiveErrors = 0;
+        scheduleRestart(false);
       } else {
-        rapidFailures = 0;
+        consecutiveErrors += 1;
+        scheduleRestart(true);
       }
-      if (rapidFailures >= 2) {
-        active = false;
-        continuous = false;
-        ui.setListening(false, false);
-        ui.setReply("Chế độ Luôn nghe bị trình duyệt ngắt liên tục. Hãy kiểm tra quyền micro/mạng hoặc dùng nút Nói (F2).");
-        return;
-      }
-      clearRestartTimer();
-      restartTimer = setTimeout(() => {
-        restartTimer = null;
-        if (active && continuous) launchRecognition();
-      }, restartDelayMs);
     };
 
     try {
       inst.start();
     } catch (err) {
-      stopListening();
-      ui.setReply("Không thể bật micro: " + err.message);
+      if (rec === inst) rec = null;
+      if (active && continuous) {
+        consecutiveErrors += 1;
+        scheduleRestart(true);
+      } else {
+        stopListening();
+        ui.setReply("Không thể bật micro: " + err.message);
+      }
     }
+  }
+
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && active && continuous && !rec && restartTimer == null) {
+        launchRecognition();
+      }
+    });
   }
 
   function startListening(keepOn = false) {
@@ -297,8 +340,11 @@ export function createVoiceSession({
     }
     active = true;
     continuous = wantContinuous;
-    rapidFailures = 0;
+    consecutiveErrors = 0;
     ui.setListening(true, continuous);
+    if (continuous) {
+      ui.setReply('Đang bật Luôn nghe — hãy nói lệnh bất cứ lúc nào (bấm "■ Dừng luôn nghe" để tắt).');
+    }
     launchRecognition();
   }
 

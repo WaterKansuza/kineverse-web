@@ -102,23 +102,49 @@ test("ThreeSceneHost executes voice actions across DragonScene3D pieces", async 
   assert.ok(Math.abs(head.mesh.rotation.y - Math.PI) < 1e-6);
 });
 
-function createFakeSpeechRecognitionClass(instances) {
+function createFakeSpeechRecognitionClass(instances, opts = {}) {
   return class FakeSpeechRecognition {
     constructor() {
       this.started = false;
       this.stopped = false;
+      this.aborted = false;
       instances.push(this);
     }
     start() {
+      if (opts.onStart) opts.onStart(this, instances.length);
       this.started = true;
     }
     stop() {
       this.stopped = true;
     }
+    abort() {
+      this.aborted = true;
+    }
   };
 }
 
-test("continuous voice auto-restarts on silent onend without blinking UI and cancels timer on stop", async () => {
+test("single-shot voice stops cleanly after onend", () => {
+  const ui = makeUiStub();
+  const listeningCalls = [];
+  ui.setListening = (on, keepOn) => listeningCalls.push([on, keepOn]);
+  const instances = [];
+  const voice = createVoiceSession({
+    sceneHost: { async performVoiceAction() {} },
+    ui,
+    SpeechRecognitionCtor: createFakeSpeechRecognitionClass(instances),
+    speakFn: () => {},
+  });
+
+  voice.startListening(false);
+  instances[0].onaudiostart();
+  instances[0].onend();
+  assert.deepEqual(listeningCalls, [
+    [true, false],
+    [false, false],
+  ]);
+});
+
+test("continuous voice auto-restarts across no-speech and silent onend without blinking, and aborts on stop", async () => {
   const ui = makeUiStub();
   const listeningCalls = [];
   ui.setListening = (on, keepOn) => {
@@ -137,17 +163,21 @@ test("continuous voice auto-restarts on silent onend without blinking UI and can
   voice.startListening(true);
   assert.equal(instances.length, 1);
   assert.deepEqual(listeningCalls, [[true, true]]);
+  const initialReply = ui.reply;
 
-  // Healthy audio session ended silently -> restarts without calling setListening(false, ...)
+  // Browser fires no-speech and silent onend -> silently restarts without overwriting reply or blinking UI
   instances[0].onaudiostart();
+  instances[0].onerror({ error: "no-speech" });
   instances[0].onend();
   await new Promise((r) => setTimeout(r, 25));
 
   assert.equal(instances.length, 2);
+  assert.equal(ui.reply, initialReply);
   assert.deepEqual(listeningCalls, [[true, true]]);
 
-  // Explicit stop cancels everything cleanly
-  voice.stopListening();
+  // Explicit toggle off aborts active handle and cancels any pending restart
+  voice.startListening(true);
+  assert.equal(instances[1].aborted, true);
   assert.deepEqual(listeningCalls, [
     [true, true],
     [false, false],
@@ -156,8 +186,49 @@ test("continuous voice auto-restarts on silent onend without blinking UI and can
   assert.equal(instances.length, 2);
 });
 
-test("continuous voice stops immediately on fatal errors like network or service-not-allowed", async () => {
-  for (const errCode of ["network", "service-not-allowed", "not-allowed"]) {
+test("continuous voice stays ON and retries across transient network, aborted, rapid onend, and start() errors", async () => {
+  const ui = makeUiStub();
+  const listeningCalls = [];
+  ui.setListening = (on, keepOn) => listeningCalls.push([on, keepOn]);
+  const instances = [];
+  let throwOnce = true;
+
+  const voice = createVoiceSession({
+    sceneHost: { async performVoiceAction() {} },
+    ui,
+    SpeechRecognitionCtor: createFakeSpeechRecognitionClass(instances, {
+      onStart(_inst, count) {
+        if (count === 3 && throwOnce) {
+          throwOnce = false;
+          throw new Error("InvalidStateError");
+        }
+      },
+    }),
+    restartDelayMs: 5,
+    maxBackoffMs: 20,
+    speakFn: () => {},
+  });
+
+  voice.startListening(true);
+  // 1st instance hits transient network error + onend -> stays ON and schedules retry
+  instances[0].onerror({ error: "network" });
+  instances[0].onend();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(instances.length, 2);
+  assert.match(ui.reply, /tự nối lại/);
+
+  // 2nd instance hits aborted + rapid onend -> stays ON and retries -> 3rd throws in start() -> retries to 4th!
+  instances[1].onerror({ error: "aborted" });
+  instances[1].onend();
+  await new Promise((r) => setTimeout(r, 110));
+  assert.ok(instances.length >= 4);
+  assert.deepEqual(listeningCalls, [[true, true]]);
+
+  voice.stopListening();
+});
+
+test("continuous voice stops ONLY on unrecoverable permission/hardware errors", async () => {
+  for (const errCode of ["not-allowed", "service-not-allowed", "audio-capture", "language-not-supported"]) {
     const ui = makeUiStub();
     const listeningCalls = [];
     ui.setListening = (on, keepOn) => listeningCalls.push([on, keepOn]);
@@ -183,32 +254,41 @@ test("continuous voice stops immediately on fatal errors like network or service
   }
 });
 
-test("continuous voice circuit breaker stops rapid onend loop without onaudiostart", async () => {
+test("continuous voice ignores TTS echo while speaking and resumes afterwards", async () => {
   const ui = makeUiStub();
-  const listeningCalls = [];
-  ui.setListening = (on, keepOn) => listeningCalls.push([on, keepOn]);
+  const executed = [];
   const instances = [];
+  let speaking = true;
+
   const voice = createVoiceSession({
-    sceneHost: { async performVoiceAction() {} },
+    sceneHost: {
+      async performVoiceAction(a) {
+        executed.push(a);
+      },
+    },
     ui,
     SpeechRecognitionCtor: createFakeSpeechRecognitionClass(instances),
-    restartDelayMs: 5,
+    isSpeakingFn: () => speaking,
     speakFn: () => {},
   });
 
   voice.startListening(true);
-  // First rapid onend (without onaudiostart) schedules 1 retry
-  instances[0].onend();
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal(instances.length, 2);
+  const makeResultEvent = (text) => ({
+    resultIndex: 0,
+    results: [{ isFinal: true, 0: { transcript: text } }],
+  });
 
-  // Second rapid onend trips circuit breaker and halts cleanly
-  instances[1].onend();
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal(instances.length, 2);
-  assert.deepEqual(listeningCalls, [
-    [true, true],
-    [false, false],
-  ]);
-  assert.match(ui.reply, /ngắt liên tục/);
+  // While TTS is speaking, recognized transcript is ignored
+  instances[0].onresult(makeResultEvent("xoay 90 độ"));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(executed.length, 0);
+
+  // Once TTS ends, recognized command executes
+  speaking = false;
+  instances[0].onresult(makeResultEvent("xoay 90 độ"));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(executed.length, 1);
+  assert.equal(executed[0].type, "rotate");
+
+  voice.stopListening();
 });
