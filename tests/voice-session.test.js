@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createVoiceSession } from "../js/voice-control.js";
+import { createVoiceSession, canEarlyCommitInterim, extractRemainingTail } from "../js/voice-control.js";
 import { ThreeSceneHost } from "../js/three-scene-host.js";
 import { SceneActionError } from "../js/unity-scene-host.js";
 
@@ -564,4 +564,161 @@ test("VoiceSession supports independent listenLang and replyLang toggles with pe
   assert.ok(langEvents.length >= 4);
 
   voice.stopListening();
+});
+
+test("canEarlyCommitInterim accepts complete single commands and rejects incomplete/connector phrases", () => {
+  assert.equal(canEarlyCommitInterim("scale up dragon head"), true);
+  assert.equal(canEarlyCommitInterim("top view"), true);
+  assert.equal(canEarlyCommitInterim("place dragon head"), true);
+  assert.equal(canEarlyCommitInterim("phóng to đầu rồng"), true);
+
+  assert.equal(canEarlyCommitInterim("scale up dragon head and"), false);
+  assert.equal(canEarlyCommitInterim("phóng to đầu rồng rồi"), false);
+  assert.equal(canEarlyCommitInterim("place dragon"), false);
+  assert.equal(canEarlyCommitInterim("rotate"), false);
+  assert.equal(canEarlyCommitInterim("rotate three hundred"), false);
+});
+
+test("extractRemainingTail deduplicates committed command and extracts continuation clause", () => {
+  assert.equal(extractRemainingTail("scale up dragon head", "scale up dragon head"), "");
+  assert.equal(
+    extractRemainingTail("scale up dragon head and then rotate 360 degrees", "scale up dragon head"),
+    "rotate 360 degrees"
+  );
+  assert.equal(
+    extractRemainingTail("phóng to đầu rồng rồi xoay 180 độ", "phóng to đầu rồng"),
+    "xoay 180 do"
+  );
+});
+
+test("Web Speech interimResults early-commits complete command, skips duplicate final, and runs trailing tail", async () => {
+  const ui = makeUiStub();
+  const heardEvents = [];
+  ui.setHeard = (t, meta) => {
+    ui.heard = t;
+    heardEvents.push({ t, interim: Boolean(meta?.interim) });
+  };
+  const executed = [];
+  const earconCalls = [];
+  const stateEvents = [];
+  const instances = [];
+
+  const voice = createVoiceSession({
+    sceneHost: {
+      async performVoiceAction(a) {
+        executed.push(a);
+      },
+    },
+    ui,
+    SpeechRecognitionCtor: createFakeSpeechRecognitionClass(instances),
+    earlyCommitMs: 15,
+    earcon: {
+      playStart: () => earconCalls.push("start"),
+      playCommit: () => earconCalls.push("commit"),
+      playError: () => earconCalls.push("error"),
+    },
+    onVoiceState: (s) => stateEvents.push(s.state),
+    speakFn: () => {},
+  });
+
+  // 1. Single-shot: interim triggers early-commit + inst.stop(), matching final does not re-run
+  voice.startListening(false);
+  assert.equal(instances[0].interimResults, true);
+  instances[0].onresult({
+    resultIndex: 0,
+    results: [{ isFinal: false, 0: { transcript: "scale up dragon head" } }],
+  });
+  assert.equal(heardEvents.at(-1).interim, true);
+  await new Promise((r) => setTimeout(r, 35));
+  assert.equal(executed.length, 1);
+  assert.equal(executed[0].type, "scale");
+  assert.equal(instances[0].stopped, true);
+
+  // Matching final arrives -> deduplicated
+  instances[0].onresult({
+    resultIndex: 0,
+    results: [{ isFinal: true, 0: { transcript: "scale up dragon head" } }],
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(executed.length, 1);
+  assert.deepEqual(earconCalls, ["start", "commit"]);
+  assert.ok(stateEvents.includes("interim"));
+  assert.ok(stateEvents.includes("executing"));
+  assert.ok(stateEvents.includes("done"));
+  instances[0].onend();
+
+  // 2. Continuous mode: early-commit runs first clause, trailing clause runs when final arrives
+  voice.startListening(true);
+  instances[1].onresult({
+    resultIndex: 0,
+    results: [{ isFinal: false, 0: { transcript: "place dragon head" } }],
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(executed.length, 2);
+  assert.equal(executed[1].type, "place");
+
+  instances[1].onresult({
+    resultIndex: 0,
+    results: [{ isFinal: true, 0: { transcript: "place dragon head and then rotate 90 degrees" } }],
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(executed.length, 3);
+  assert.equal(executed[2].type, "rotate");
+  voice.stopListening();
+});
+
+test("single-shot stop commits buffered Whisper speech instead of dropping audio", async () => {
+  const ui = makeUiStub();
+  const executed = [];
+  const states = [];
+  let committed = 0;
+
+  const whisper = {
+    isReady: true,
+    isRunning: false,
+    callbacks: null,
+    async start(cb) {
+      whisper.isRunning = true;
+      whisper.callbacks = cb;
+    },
+    hasBufferedSpeech() {
+      return true;
+    },
+    commitAndStop() {
+      committed += 1;
+      whisper.callbacks?.onTranscribing?.(true);
+      whisper.callbacks?.onTranscript?.("top view");
+      whisper.callbacks?.onTranscribing?.(false);
+      whisper.isRunning = false;
+      whisper.callbacks?.onEnd?.();
+      return true;
+    },
+    stop() {
+      whisper.isRunning = false;
+    },
+  };
+
+  const voice = createVoiceSession({
+    sceneHost: {
+      async performVoiceAction(a) {
+        executed.push(a);
+      },
+    },
+    ui,
+    SpeechRecognitionCtor: null,
+    whisperStt: whisper,
+    onVoiceState: (s) => states.push(s.state),
+    speakFn: () => {},
+  });
+
+  voice.startListening(false);
+  // Clicking stop while speech is buffered commits instead of aborting
+  voice.startListening(false);
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.equal(committed, 1);
+  assert.equal(executed.length, 1);
+  assert.equal(executed[0].type, "top_view");
+  assert.ok(states.includes("transcribing"));
+  assert.ok(states.includes("done"));
 });

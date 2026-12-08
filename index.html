@@ -37,6 +37,17 @@
       <div id="scene-host"></div>
       <canvas id="unity-canvas" class="hidden" tabindex="0"></canvas>
       <div id="mic-indicator" role="status" aria-label="Micro đang nghe" title="Micro đang nghe" hidden></div>
+      <div id="voice-hud" class="voice-hud" data-state="idle" role="status" aria-live="polite" hidden>
+        <div class="voice-hud-row">
+          <span class="voice-hud-indicator" aria-hidden="true"></span>
+          <div id="voice-hud-bars" class="voice-hud-bars" aria-hidden="true">
+            <span></span><span></span><span></span><span></span><span></span>
+          </div>
+          <span id="voice-hud-status" class="voice-hud-status"></span>
+        </div>
+        <div id="voice-hud-text" class="voice-hud-text" hidden></div>
+        <div id="voice-hud-chips" class="voice-hud-chips" hidden></div>
+      </div>
       <button id="unity-fullscreen" class="btn hidden" type="button" aria-pressed="false" title="Ctrl+M">Toàn màn hình</button>
       <div id="hand-cursor"></div>
 

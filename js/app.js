@@ -12,6 +12,8 @@ import { UnitySceneHost } from "./unity-scene-host.js";
 import { ThreeSceneHost } from "./three-scene-host.js";
 import { PARTS } from "./parts-catalog.js";
 import { createVoiceSession } from "./voice-control.js";
+import { createVoiceEarcon } from "./voice-earcon.js";
+import { createVoiceHud, getFollowupSuggestions } from "./voice-hud.js";
 import { LabController } from "./lab-controller.js";
 import { createBootScreen } from "./boot-screen.js";
 import { bindControlsPanel } from "./controls-panel.js";
@@ -190,6 +192,90 @@ function bindVoice(controller, sceneHost) {
   };
 
   let voice = null;
+  const earcon = createVoiceEarcon({
+    enabledFn: () => $("voice-speak")?.checked !== false,
+  });
+  const voiceHud = createVoiceHud({
+    rootEl: $("voice-hud"),
+    statusEl: $("voice-hud-status"),
+    textEl: $("voice-hud-text"),
+    barsEl: $("voice-hud-bars"),
+    chipsEl: $("voice-hud-chips"),
+    onChipClick: (cmd) => void voice?.handle(cmd),
+  });
+
+  const handleVoiceState = (st) => {
+    const lang = st?.replyLang || voice?.replyLang || "en";
+    const listen = st?.listenLang || voice?.listenLang || "en";
+    if (!st || st.state === "idle") {
+      voiceHud.hide();
+      return;
+    }
+    if (st.state === "listening") {
+      const label =
+        lang === "en"
+          ? `Listening (${listen.toUpperCase()})…`
+          : `Đang nghe (${listen.toUpperCase()})…`;
+      const suggestions = st.speaking
+        ? []
+        : getFollowupSuggestions({ listenLang: listen, hasPlaced: Boolean(st.hasPlaced) });
+      voiceHud.setState("listening", {
+        label,
+        text: st.ready === false ? (lang === "en" ? "Initializing speech engine…" : "Đang khởi tạo bộ nhận giọng nói…") : "",
+        suggestions,
+        persistent: true,
+      });
+      return;
+    }
+    if (st.state === "interim") {
+      voiceHud.setState("interim", {
+        label: lang === "en" ? "Hearing…" : "Đang nhận…",
+        text: st.text || "",
+        persistent: true,
+      });
+      return;
+    }
+    if (st.state === "transcribing") {
+      voiceHud.setState("transcribing", {
+        label: lang === "en" ? "Transcribing speech…" : "Đang giải mã giọng nói…",
+        text: st.text || "",
+        persistent: true,
+      });
+      return;
+    }
+    if (st.state === "executing") {
+      voiceHud.setState("executing", {
+        label: lang === "en" ? "Executing…" : "Đang thực hiện…",
+        text: st.reply || st.text || "",
+        persistent: true,
+      });
+      return;
+    }
+    if (st.state === "done") {
+      voiceHud.setState("done", {
+        label: lang === "en" ? "✓ Done" : "✓ Đã thực hiện",
+        text: st.reply || "",
+        suggestions: getFollowupSuggestions({
+          actions: st.actions || [],
+          listenLang: listen,
+          hasPlaced: Boolean(st.hasPlaced),
+        }),
+      });
+      return;
+    }
+    if (st.state === "error") {
+      voiceHud.setState("error", {
+        label: lang === "en" ? "⚠ Couldn't run" : "⚠ Chưa thực hiện được",
+        text: st.reply || "",
+        suggestions: getFollowupSuggestions({
+          error: true,
+          listenLang: listen,
+          hasPlaced: Boolean(st.hasPlaced),
+        }),
+      });
+    }
+  };
+
   const syncLangUi = ({ listenLang, replyLang }) => {
     if (listenLangBtn) {
       listenLangBtn.textContent = listenLang === "en" ? "Nghe: EN" : "Nghe: VI";
@@ -230,6 +316,9 @@ function bindVoice(controller, sceneHost) {
     defaultListenLang: "en",
     defaultReplyLang: "en",
     getControlMode: () => controller.source,
+    earcon,
+    onVoiceState: handleVoiceState,
+    onAudioLevel: (lvl) => voiceHud.setLevel(lvl),
     onBackendChange: syncSttBtn,
     onLangChange: syncLangUi,
     onBusyChange: (b) => {
@@ -237,7 +326,11 @@ function bindVoice(controller, sceneHost) {
       controller.setVoiceBusy(b);
     },
     ui: {
-      setHeard: (t) => { $("voice-heard").textContent = t; },
+      setHeard: (t, meta) => {
+        const heardEl = $("voice-heard");
+        heardEl.textContent = t;
+        heardEl.classList.toggle("is-interim", Boolean(meta?.interim));
+      },
       setReply: (t, engine) => { $("voice-reply").textContent = t + (engine === "AI" ? "  (AI)" : ""); },
       setEngine: (t) => { $("voice-engine").textContent = t; },
       setMicActive: (active) => { $("mic-indicator").hidden = !active; },
@@ -466,9 +559,12 @@ async function init() {
   });
 
   if (sceneHost.capabilities.partsTray) bindPartsTray(controller);
-  bindVoice(controller, sceneHost);
+  const voice = bindVoice(controller, sceneHost);
   bindControlsPopup();
   bootScreen.complete();
+  if (voice?.sttBackend === "whisper") {
+    voice.prewarmWhisper?.();
+  }
 
   document.querySelectorAll(".mode-btn").forEach((b) => {
     b.addEventListener("click", () => controller.setSource(b.dataset.source));

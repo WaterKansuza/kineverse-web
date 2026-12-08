@@ -102,7 +102,7 @@ export class VoiceActivitySegmenter {
     this.sampleRate = opts.sampleRate ?? TARGET_SAMPLE_RATE;
     this.thresholdRms = opts.thresholdRms ?? 0.015;
     this.minSpeechMs = opts.minSpeechMs ?? 250;
-    this.silenceEndMs = opts.silenceEndMs ?? 850;
+    this.silenceEndMs = opts.silenceEndMs ?? 550;
     this.maxUtteranceMs = opts.maxUtteranceMs ?? 7000;
     this.preRollMs = opts.preRollMs ?? 300;
     this.adaptive = opts.adaptive ?? true;
@@ -235,6 +235,7 @@ export function createWhisperStt(opts = {}) {
   let worker = null;
   let currentLang = "en";
   const readyLangs = new Set();
+  const readyMeta = new Map();
   let nextId = 1;
   const pending = new Map();
   let callbacks = {};
@@ -245,6 +246,8 @@ export function createWhisperStt(opts = {}) {
   let sourceNode = null;
   let procNode = null;
   let sinkNode = null;
+  let lastLevelAt = 0;
+  let queue = Promise.resolve();
   const segmenter = new VoiceActivitySegmenter(opts.vadOptions);
 
   function resetWorker() {
@@ -253,6 +256,7 @@ export function createWhisperStt(opts = {}) {
       worker = null;
     }
     readyLangs.clear();
+    readyMeta.clear();
   }
 
   function ensureWorker(lang = currentLang) {
@@ -265,7 +269,11 @@ export function createWhisperStt(opts = {}) {
           if (msgLang === currentLang) callbacks.onProgress?.(msg.percent, msg.file, msgLang);
         } else if (msg.type === "ready") {
           readyLangs.add(msgLang);
-          if (msgLang === currentLang) callbacks.onReady?.(msgLang, msg.model);
+          readyMeta.set(msgLang, {
+            model: msg.model || null,
+            device: msg.device || "wasm",
+          });
+          if (msgLang === currentLang) callbacks.onReady?.(msgLang, msg.model, msg.device);
         } else if (msg.type === "init_error") {
           resetWorker();
           callbacks.onError?.(new Error(msg.message || "Whisper init failed"));
@@ -321,7 +329,26 @@ export function createWhisperStt(opts = {}) {
       audioCtx.close?.().catch?.(() => {});
       audioCtx = null;
     }
+    callbacks.onAudioLevel?.(0);
     callbacks.onMicActive?.(false);
+  }
+
+  function runTranscriptionTask(utterance, langAtEmit, { finishAfter = false } = {}) {
+    queue = queue.then(async () => {
+      callbacks.onTranscribing?.(true);
+      try {
+        const text = await transcribeAudio(utterance, langAtEmit);
+        if (text) callbacks.onTranscript?.(text);
+      } catch (err) {
+        callbacks.onError?.(err);
+      } finally {
+        callbacks.onTranscribing?.(false);
+      }
+      if (finishAfter || (!callbacks.continuous && running)) {
+        teardownAudio();
+        callbacks.onEnd?.();
+      }
+    });
   }
 
   async function start(nextCallbacks = {}) {
@@ -337,7 +364,8 @@ export function createWhisperStt(opts = {}) {
 
     running = true;
     let speakingUi = false;
-    let queue = Promise.resolve();
+    lastLevelAt = 0;
+    queue = Promise.resolve();
 
     try {
       stream = await getUserMedia({
@@ -367,6 +395,12 @@ export function createWhisperStt(opts = {}) {
         const input = e.inputBuffer.getChannelData(0);
         const pcm16k = resampleTo16k(input, audioCtx.sampleRate);
         const muted = Boolean(callbacks.isMuted?.());
+        const now = Date.now();
+        if (now - lastLevelAt >= 65) {
+          lastLevelAt = now;
+          const level = muted ? 0 : Math.min(1, computeRms(pcm16k) / 0.12);
+          callbacks.onAudioLevel?.(level);
+        }
         const utterance = segmenter.push(pcm16k, { muted });
 
         if (segmenter.speaking !== speakingUi) {
@@ -376,18 +410,7 @@ export function createWhisperStt(opts = {}) {
 
         if (utterance) {
           const langAtEmit = currentLang;
-          queue = queue.then(async () => {
-            try {
-              const text = await transcribeAudio(utterance, langAtEmit);
-              if (text) callbacks.onTranscript?.(text);
-            } catch (err) {
-              callbacks.onError?.(err);
-            }
-            if (!callbacks.continuous && running) {
-              teardownAudio();
-              callbacks.onEnd?.();
-            }
-          });
+          runTranscriptionTask(utterance, langAtEmit);
         }
       };
 
@@ -406,6 +429,31 @@ export function createWhisperStt(opts = {}) {
     }
   }
 
+  function prewarm(lang = currentLang) {
+    const targetLang = lang === "vi" ? "vi" : "en";
+    ensureWorker(targetLang);
+  }
+
+  function hasBufferedSpeech() {
+    return Boolean(running && (segmenter.speaking || segmenter.voicedSamples > 0));
+  }
+
+  function commitAndStop() {
+    if (!running) {
+      stop();
+      return false;
+    }
+    const flushed = segmenter.flush();
+    const langAtEmit = currentLang;
+    teardownAudio();
+    if (!flushed) {
+      callbacks.onEnd?.();
+      return false;
+    }
+    runTranscriptionTask(flushed, langAtEmit, { finishAfter: true });
+    return true;
+  }
+
   function stop() {
     teardownAudio();
     for (const [id, entry] of pending.entries()) {
@@ -417,8 +465,17 @@ export function createWhisperStt(opts = {}) {
   return {
     start,
     stop,
+    commitAndStop,
+    hasBufferedSpeech,
+    prewarm,
     isReadyFor(lang) {
       return readyLangs.has(lang === "vi" ? "vi" : "en");
+    },
+    getDeviceFor(lang) {
+      return readyMeta.get(lang === "vi" ? "vi" : "en")?.device ?? null;
+    },
+    getModelFor(lang) {
+      return readyMeta.get(lang === "vi" ? "vi" : "en")?.model ?? null;
     },
     get isReady() {
       return readyLangs.has(currentLang);

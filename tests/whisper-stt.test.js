@@ -27,6 +27,11 @@ test("resampleTo16k downsamples 48kHz to 16kHz preserving length ratio and ampli
   assert.notEqual(same, out);
 });
 
+test("VoiceActivitySegmenter defaults silenceEndMs to 550ms for snappier Whisper cutoff", () => {
+  const vad = new VoiceActivitySegmenter();
+  assert.equal(vad.silenceEndMs, 550);
+});
+
 test("VoiceActivitySegmenter ignores silence, segments speech with pre-roll, and drops brief noise", () => {
   const vad = new VoiceActivitySegmenter({
     thresholdRms: 0.02,

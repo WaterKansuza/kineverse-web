@@ -2,11 +2,57 @@
  * VoiceSession: Bilingual (EN/VI) SpeechRecognition / Whisper -> voice-nlu -> SceneHost.performVoiceAction.
  * Uses local NLU by default without probing /api/voice/status unless aiEndpoint is explicitly configured.
  */
-import { parseCommand, describe, describeOne, PARTS, partName } from "./voice-nlu.js";
+import { parseCommand, describe, describeOne, PARTS, partName, normalize } from "./voice-nlu.js";
 import { createWhisperStt } from "./whisper-stt.js";
 import { createVietnameseTts } from "./vietnamese-tts.js";
 
 export { describeOne };
+
+const TRAILING_CONNECTOR_RE = /(?:^| )(?:and|then|after|after that|or|roi|va|sau do|tiep|tiep theo|xong)$/;
+const TRAILING_INCOMPLETE_RE = /(?:^| )(?:dragon|con rong|bridge|cau|mat cau|tru|pillar|pier|rotate|xoay|quay|scale|phong|thu|move|di chuyen|place|dat|select|chon|make|make it|by|to|sang|ve)$/;
+const TRAILING_NUMBER_PREFIX_RE = /(?:^| )(?:hundred|thousand|tram|muoi)$/;
+const LEADING_CONNECTOR_RE = /^(?:and then|after that|and|then|sau do|tiep theo|tiep do|va sau do|roi|va|xong)\s+/;
+
+/**
+ * Returns true when an interim Web Speech transcript already forms a complete,
+ * unambiguous command safe to execute early without cutting off an in-progress clause.
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function canEarlyCommitInterim(text) {
+  const norm = normalize(text);
+  if (!norm) return false;
+  if (TRAILING_CONNECTOR_RE.test(norm)) return false;
+  if (TRAILING_INCOMPLETE_RE.test(norm)) return false;
+  if (TRAILING_NUMBER_PREFIX_RE.test(norm)) return false;
+  return Boolean(parseCommand(text));
+}
+
+/**
+ * Computes any remaining unexecuted tail when `isFinal` arrives after an early-committed interim.
+ * @param {string} fullFinalText
+ * @param {string} committedText
+ * @returns {string}
+ */
+export function extractRemainingTail(fullFinalText, committedText) {
+  const full = normalize(fullFinalText);
+  const committed = normalize(committedText);
+  if (!full || !committed) return fullFinalText || "";
+  if (full === committed || committed.startsWith(full)) return "";
+  if (full.startsWith(committed + " ")) {
+    const rest = full.slice(committed.length).trim().replace(LEADING_CONNECTOR_RE, "").trim();
+    return rest;
+  }
+  const fullPlan = parseCommand(full);
+  const committedPlan = parseCommand(committed);
+  if (fullPlan && committedPlan && JSON.stringify(fullPlan.actions) === JSON.stringify(committedPlan.actions)) {
+    return "";
+  }
+  if (!fullPlan && committedPlan && full.split(" ").length <= committed.split(" ").length + 1) {
+    return "";
+  }
+  return fullFinalText;
+}
 
 const STT_STORAGE_KEY = "kineverse.sttBackend";
 const LISTEN_LANG_STORAGE_KEY = "kineverse.voiceListenLang";
@@ -38,9 +84,9 @@ function writeStored(storage, key, value) {
 
 /**
  * @param {{
- *   sceneHost: { performVoiceAction: (a: any, ctx?: any) => Promise<void>, notePlaced?: (i: number) => void },
+ *   sceneHost: { performVoiceAction: (a: any, ctx?: any) => Promise<void>, notePlaced?: (i: number) => void, placed?: Map<any, any> },
  *   ui: {
- *     setHeard: (t: string) => void,
+ *     setHeard: (t: string, meta?: { interim?: boolean }) => void,
  *     setReply: (t: string, engine?: string) => void,
  *     setEngine: (t: string) => void,
  *     setMicActive: (active: boolean) => void,
@@ -50,6 +96,10 @@ function writeStored(storage, key, value) {
  *   onBusyChange?: (busy: boolean) => void,
  *   onBackendChange?: ((backend: string) => void) | null,
  *   onLangChange?: ((langs: { listenLang: "en" | "vi", replyLang: "en" | "vi" }) => void) | null,
+ *   onVoiceState?: ((state: Record<string, any>) => void) | null,
+ *   onAudioLevel?: ((level: number) => void) | null,
+ *   earcon?: { playStart?: () => void, playCommit?: () => void, playError?: () => void } | null,
+ *   earlyCommitMs?: number,
  *   defaultListenLang?: "en" | "vi",
  *   defaultReplyLang?: "en" | "vi",
  *   getControlMode?: () => string,
@@ -65,6 +115,10 @@ export function createVoiceSession({
   onBusyChange,
   onBackendChange = null,
   onLangChange = null,
+  onVoiceState = null,
+  onAudioLevel = null,
+  earcon = null,
+  earlyCommitMs = 350,
   defaultListenLang = "en",
   defaultReplyLang = "vi",
   getControlMode = () => "mouse",
@@ -166,13 +220,20 @@ export function createVoiceSession({
   async function handle(text) {
     const trimmed = (text || "").trim();
     if (!trimmed) return null;
-    ui.setHeard(trimmed);
+    ui.setHeard(trimmed, { interim: false });
 
     let plan = parseCommand(trimmed, { replyLang });
     let engine = "tại chỗ";
 
     if (!plan && aiAvailable) {
       ui.setReply(replyLang === "en" ? "Asking AI…" : "Đang hỏi AI…");
+      onVoiceState?.({
+        state: "transcribing",
+        text: trimmed,
+        listenLang,
+        replyLang,
+        backend: "ai",
+      });
       try {
         const res = await (askAI ? askAI(trimmed) : defaultAskAI(trimmed));
         const actions = (res.actions || [])
@@ -195,6 +256,15 @@ export function createVoiceSession({
             ? `AI did not respond (${err.message}). Try a short command, e.g. "scale up dragon head".`
             : `AI không phản hồi (${err.message}). Hãy nói lệnh ngắn, ví dụ: "phóng to đầu rồng".`;
         ui.setReply(msg);
+        earcon?.playError?.();
+        onVoiceState?.({
+          state: "error",
+          text: trimmed,
+          reply: msg,
+          listenLang,
+          replyLang,
+          hasPlaced: Boolean(sceneHost.placed?.size),
+        });
         speak(replyLang === "en" ? "I did not understand that command." : "Mình chưa hiểu lệnh này.");
         return null;
       }
@@ -206,19 +276,60 @@ export function createVoiceSession({
           ? 'Unrecognized command. Try: "place dragon head", "scale up dragon head", "rotate 360 degrees".'
           : 'Mình chưa hiểu. Thử: "phóng to đầu rồng", "xoay 360 độ", "di chuyển sang trái".';
       ui.setReply(msg);
+      earcon?.playError?.();
+      onVoiceState?.({
+        state: "error",
+        text: trimmed,
+        reply: msg,
+        listenLang,
+        replyLang,
+        hasPlaced: Boolean(sceneHost.placed?.size),
+      });
       speak(replyLang === "en" ? "I did not understand that command." : "Mình chưa hiểu lệnh này.");
       return null;
     }
 
     ui.setReply(plan.reply, engine);
+    earcon?.playCommit?.();
+    onVoiceState?.({
+      state: "executing",
+      text: trimmed,
+      reply: plan.reply,
+      actions: plan.actions,
+      listenLang,
+      replyLang,
+      hasPlaced: Boolean(sceneHost.placed?.size),
+    });
     speak(plan.reply);
 
-    const runPromise = queue.then(() => execute(plan.actions)).catch((err) => {
-      const prefix = replyLang === "en" ? "Action failed: " : "Lỗi khi thực hiện: ";
-      const msg = err?.name === "SceneActionError" ? err.message : prefix + err.message;
-      ui.setReply(msg);
-      speak(msg);
-    });
+    const runPromise = queue
+      .then(async () => {
+        await execute(plan.actions);
+        onVoiceState?.({
+          state: "done",
+          text: trimmed,
+          reply: plan.reply,
+          actions: plan.actions,
+          listenLang,
+          replyLang,
+          hasPlaced: Boolean(sceneHost.placed?.size),
+        });
+      })
+      .catch((err) => {
+        const prefix = replyLang === "en" ? "Action failed: " : "Lỗi khi thực hiện: ";
+        const msg = err?.name === "SceneActionError" ? err.message : prefix + err.message;
+        ui.setReply(msg);
+        earcon?.playError?.();
+        onVoiceState?.({
+          state: "error",
+          text: trimmed,
+          reply: msg,
+          listenLang,
+          replyLang,
+          hasPlaced: Boolean(sceneHost.placed?.size),
+        });
+        speak(msg);
+      });
     queue = runPromise;
     await runPromise;
     return plan;
@@ -259,6 +370,11 @@ export function createVoiceSession({
   let active = false;
   let continuous = false;
   let restartTimer = null;
+  let interimTimer = null;
+  let lastInterimText = "";
+  let earlyCommittedText = "";
+  let sessionHadResult = false;
+  let sessionHadError = false;
   let audioStarted = false;
   let consecutiveErrors = 0;
   let networkRetries = 0;
@@ -268,13 +384,22 @@ export function createVoiceSession({
   let failingOver = false;
 
   function whisperModelName() {
-    return listenLang === "en" ? "Whisper EN (base.en)" : "PhoWhisper VI";
+    const base = listenLang === "en" ? "Whisper EN (tiny)" : "PhoWhisper VI";
+    const dev = whisperInstance?.getDeviceFor?.(listenLang);
+    return dev === "webgpu" ? `${base} · WebGPU` : base;
   }
 
   function isWhisperReadyForCurrentLang(w) {
     if (!w) return false;
     if (typeof w.isReadyFor === "function") return w.isReadyFor(listenLang);
     return Boolean(w.isReady);
+  }
+
+  function clearInterimTimer() {
+    if (interimTimer != null) {
+      clearTimeout(interimTimer);
+      interimTimer = null;
+    }
   }
 
   function clearRestartTimer() {
@@ -297,11 +422,14 @@ export function createVoiceSession({
     }, delay);
   }
 
-  function stopListening() {
+  function stopListening(opts = {}) {
     clearRestartTimer();
+    clearInterimTimer();
     clearSpeakGuard();
     active = false;
     continuous = false;
+    lastInterimText = "";
+    earlyCommittedText = "";
     consecutiveErrors = 0;
     networkRetries = 0;
     networkRetryPending = false;
@@ -314,8 +442,12 @@ export function createVoiceSession({
     try {
       whisperInstance?.stop?.();
     } catch {}
+    onAudioLevel?.(0);
     ui.setMicActive(false);
     ui.setListening(false, false);
+    if (!opts.keepHud && !busy) {
+      onVoiceState?.({ state: "idle" });
+    }
   }
 
   function launchWhisper() {
@@ -332,6 +464,15 @@ export function createVoiceSession({
           ? `Loading ${modelLabel} (first time)…`
           : `Đang tải ${modelLabel} (lần đầu)…`
     );
+    onVoiceState?.({
+      state: "listening",
+      continuous,
+      backend: "whisper",
+      listenLang,
+      replyLang,
+      ready: isWhisperReadyForCurrentLang(w),
+      hasPlaced: Boolean(sceneHost.placed?.size),
+    });
     void w.start({
       continuous,
       lang: listenLang,
@@ -343,6 +484,13 @@ export function createVoiceSession({
               ? `Loading ${modelLabel} (${pct}%)…`
               : `Đang tải ${modelLabel} (${pct}%)…`
           );
+          onVoiceState?.({
+            state: "transcribing",
+            text: replyLang === "en" ? `Loading ${modelLabel} (${pct}%)…` : `Đang tải ${modelLabel} (${pct}%)…`,
+            backend: "whisper",
+            listenLang,
+            replyLang,
+          });
         }
       },
       onReady: () => {
@@ -361,25 +509,68 @@ export function createVoiceSession({
                 : `${whisperModelName()} sẵn sàng — hãy nói 1 câu lệnh.`
             );
           }
+          onVoiceState?.({
+            state: "listening",
+            continuous,
+            backend: "whisper",
+            listenLang,
+            replyLang,
+            ready: true,
+            hasPlaced: Boolean(sceneHost.placed?.size),
+          });
         }
+      },
+      onAudioLevel: (lvl) => {
+        if (active) onAudioLevel?.(lvl);
       },
       onMicActive: (on) => {
         if (active) ui.setMicActive(on);
       },
+      onTranscribing: (decoding) => {
+        if (!active) return;
+        if (decoding) {
+          ui.setReply(replyLang === "en" ? "Transcribing speech…" : "Đang giải mã giọng nói…");
+          onVoiceState?.({
+            state: "transcribing",
+            backend: "whisper",
+            listenLang,
+            replyLang,
+          });
+        } else {
+          onAudioLevel?.(0);
+        }
+      },
       onTranscript: (text) => {
-        if (active && text) void handle(text);
+        if (active && text) {
+          sessionHadResult = true;
+          void handle(text);
+        }
       },
       onEnd: () => {
         if (!active) return;
         active = false;
         continuous = false;
+        onAudioLevel?.(0);
         ui.setMicActive(false);
         ui.setListening(false, false);
+        if (!sessionHadResult && !sessionHadError && !busy) {
+          onVoiceState?.({ state: "idle" });
+        }
       },
       onError: (err) => {
         if (!active) return;
-        ui.setReply((replyLang === "en" ? "Whisper error: " : "Lỗi Whisper: ") + (err?.message || err));
-        stopListening();
+        const msg = (replyLang === "en" ? "Whisper error: " : "Lỗi Whisper: ") + (err?.message || err);
+        ui.setReply(msg);
+        earcon?.playError?.();
+        sessionHadError = true;
+        onVoiceState?.({
+          state: "error",
+          reply: msg,
+          listenLang,
+          replyLang,
+          hasPlaced: Boolean(sceneHost.placed?.size),
+        });
+        stopListening({ keepHud: true });
       },
     });
   }
@@ -471,6 +662,10 @@ export function createVoiceSession({
       launchWhisper();
       return;
     }
+    clearInterimTimer();
+    lastInterimText = "";
+    earlyCommittedText = "";
+
     const inst = new SpeechRecognitionCtor();
     rec = inst;
     audioStarted = false;
@@ -479,9 +674,18 @@ export function createVoiceSession({
     startedAt = Date.now();
 
     inst.lang = listenLang === "en" ? "en-US" : "vi-VN";
-    inst.interimResults = false;
+    inst.interimResults = true;
     inst.maxAlternatives = 1;
     inst.continuous = continuous;
+
+    onVoiceState?.({
+      state: "listening",
+      continuous,
+      backend: "webspeech",
+      listenLang,
+      replyLang,
+      hasPlaced: Boolean(sceneHost.placed?.size),
+    });
 
     inst.onaudiostart = () => {
       if (rec !== inst) return;
@@ -493,18 +697,93 @@ export function createVoiceSession({
       if (rec !== inst) return;
       ui.setMicActive(false);
     };
+    inst.onspeechstart = () => {
+      if (rec !== inst || !active) return;
+      onVoiceState?.({
+        state: "listening",
+        speaking: true,
+        continuous,
+        backend: "webspeech",
+        listenLang,
+        replyLang,
+        hasPlaced: Boolean(sceneHost.placed?.size),
+      });
+    };
+    inst.onspeechend = () => {
+      if (rec !== inst || !active || earlyCommittedText || !lastInterimText) return;
+      onVoiceState?.({
+        state: "transcribing",
+        text: lastInterimText,
+        backend: "webspeech",
+        listenLang,
+        replyLang,
+      });
+    };
     inst.onresult = (e) => {
       if (rec !== inst) return;
       networkRetries = 0;
-      if (continuous && isTtsSpeaking()) return;
-      let finalText = "";
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        if (e.results[i].isFinal) finalText += e.results[i][0].transcript;
+      if (continuous && isTtsSpeaking()) {
+        clearInterimTimer();
+        return;
       }
-      if (finalText) void handle(finalText);
+      let finalText = "";
+      let interimText = "";
+      const startIdx = typeof e.resultIndex === "number" ? e.resultIndex : 0;
+      for (let i = startIdx; i < e.results.length; i++) {
+        const res = e.results[i];
+        const piece = res?.[0]?.transcript || "";
+        if (res?.isFinal) finalText += piece;
+        else interimText += piece;
+      }
+      finalText = finalText.trim();
+      interimText = interimText.trim();
+
+      if (finalText) {
+        clearInterimTimer();
+        sessionHadResult = true;
+        if (earlyCommittedText) {
+          const tail = extractRemainingTail(finalText, earlyCommittedText);
+          earlyCommittedText = "";
+          lastInterimText = "";
+          ui.setHeard(finalText, { interim: false });
+          if (tail) void handle(tail);
+        } else {
+          lastInterimText = "";
+          void handle(finalText);
+        }
+      }
+
+      if (interimText) {
+        lastInterimText = interimText;
+        ui.setHeard(interimText, { interim: true });
+        onVoiceState?.({
+          state: "interim",
+          text: interimText,
+          backend: "webspeech",
+          listenLang,
+          replyLang,
+        });
+        clearInterimTimer();
+        if (canEarlyCommitInterim(interimText) && normalize(interimText) !== normalize(earlyCommittedText)) {
+          const snapshot = interimText;
+          interimTimer = setTimeout(() => {
+            interimTimer = null;
+            if (rec !== inst || !active || (continuous && isTtsSpeaking())) return;
+            earlyCommittedText = snapshot;
+            sessionHadResult = true;
+            void handle(snapshot);
+            if (!continuous) {
+              try {
+                inst.stop?.();
+              } catch {}
+            }
+          }, earlyCommitMs);
+        }
+      }
     };
     inst.onerror = (e) => {
       if (rec !== inst || failingOver) return;
+      clearInterimTimer();
       ui.setMicActive(false);
       if (continuous && (e.error === "no-speech" || e.error === "aborted")) return;
 
@@ -553,6 +832,14 @@ export function createVoiceSession({
               "language-not-supported": "Trình duyệt không hỗ trợ nhận giọng nói cho ngôn ngữ này.",
             }[e.error] || "Lỗi micro: " + e.error);
       ui.setReply(why);
+      sessionHadError = true;
+      onVoiceState?.({
+        state: "error",
+        reply: why,
+        listenLang,
+        replyLang,
+        hasPlaced: Boolean(sceneHost.placed?.size),
+      });
       if (UNRECOVERABLE_ERRORS.has(e.error)) {
         fatalError = true;
         continuous = false;
@@ -560,13 +847,19 @@ export function createVoiceSession({
     };
     inst.onend = () => {
       if (rec !== inst || failingOver) return;
+      clearInterimTimer();
       ui.setMicActive(false);
       rec = null;
       if (!active || fatalError || (!continuous && !networkRetryPending)) {
         active = false;
         continuous = false;
         networkRetryPending = false;
+        lastInterimText = "";
+        earlyCommittedText = "";
         ui.setListening(false, false);
+        if (!sessionHadResult && !sessionHadError && !busy) {
+          onVoiceState?.({ state: "idle" });
+        }
         return;
       }
       const healthy = !networkRetryPending && (audioStarted || Date.now() - startedAt >= 1500);
@@ -613,14 +906,33 @@ export function createVoiceSession({
     const wantContinuous = Boolean(keepOn);
     if (active) {
       const wasSameMode = continuous === wantContinuous;
+      if (wasSameMode && !wantContinuous) {
+        if (sttBackend === "whisper" && whisperInstance?.hasBufferedSpeech?.() && typeof whisperInstance.commitAndStop === "function") {
+          ui.setMicActive(false);
+          ui.setListening(false, false);
+          onVoiceState?.({ state: "transcribing", backend: "whisper", listenLang, replyLang });
+          whisperInstance.commitAndStop();
+          return;
+        }
+        if (sttBackend === "webspeech" && rec && lastInterimText && !earlyCommittedText) {
+          onVoiceState?.({ state: "transcribing", text: lastInterimText, backend: "webspeech", listenLang, replyLang });
+          try {
+            rec.stop?.();
+          } catch {}
+          return;
+        }
+      }
       stopListening();
       if (wasSameMode || !wantContinuous) return;
     }
     active = true;
     continuous = wantContinuous;
+    sessionHadResult = false;
+    sessionHadError = false;
     consecutiveErrors = 0;
     networkRetries = 0;
     networkRetryPending = false;
+    earcon?.playStart?.();
     ui.setListening(true, continuous);
     if (continuous && sttBackend === "webspeech") {
       ui.setReply(
@@ -632,10 +944,17 @@ export function createVoiceSession({
     launchRecognition();
   }
 
+  function prewarmWhisper() {
+    if (!canUseWhisper()) return false;
+    getWhisperStt()?.prewarm?.(listenLang);
+    return true;
+  }
+
   return {
     handle,
     startListening,
     stopListening,
+    prewarmWhisper,
     setSttBackend,
     setListenLang,
     setReplyLang,
