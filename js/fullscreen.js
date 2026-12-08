@@ -24,7 +24,9 @@ export function bindFullscreen({ frame, canvas, button, preview, onResize }) {
     expanded = value;
     document.body.classList.toggle("unity-expanded", value);
     button.setAttribute("aria-pressed", String(value));
-    button.textContent = value ? "Thoát toàn màn hình" : "Toàn màn hình";
+    const labelEl = button.querySelector?.(".btn-label");
+    if (labelEl) labelEl.textContent = value ? "Thu nhỏ" : "Toàn màn hình";
+    else button.textContent = value ? "Thoát toàn màn hình" : "Toàn màn hình";
     if (value) frame.append(preview);
     else originalParent.insertBefore(preview, originalNext);
     fit();

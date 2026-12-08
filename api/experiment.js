@@ -6,7 +6,7 @@ export default function handler(req, res) {
   if (req.method === "GET") {
     return res.status(200).json({
       ok: true,
-      service: "kineverse-vercel-api",
+      service: "spacemotion-vercel-api",
       note: "POST experiment telemetry JSON here to validate/echo summary.",
     });
   }

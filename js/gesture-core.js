@@ -304,7 +304,7 @@ export async function createGestureCore(options = {}) {
     };
   } catch (err) {
     if (options.onFallback) options.onFallback(err);
-    else console.warn("[Kineverse] Không nạp được Rust WASM, chuyển sang JS Fallback:", err);
+    else console.warn("[SpaceMotion] Không nạp được Rust WASM, chuyển sang JS Fallback:", err);
     const fb = new JsFallbackPipeline();
     return {
       backend: "js-fallback",

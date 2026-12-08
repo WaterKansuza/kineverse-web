@@ -5,7 +5,7 @@
 export default function handler(req, res) {
   res.setHeader("Cache-Control", "s-maxage=60, stale-while-revalidate=300");
   res.status(200).json({
-    project: "KINEVERSE 3D Virtual Lab (NCKH UTT)",
+    project: "SpaceMotion 3D Virtual Lab (NCKH UTT)",
     activeModelId: "dragon-bridge",
     models: [
       {

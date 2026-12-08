@@ -6,25 +6,25 @@
 export const BOOT_TIPS = Object.freeze([
   {
     id: "mouse",
-    badge: "① Chuột & Bàn phím",
+    badge: "Chuột & Bàn phím",
     title: "Thao tác trực tiếp trong không gian 3D",
     body: "Chuột phải chọn chi tiết · Giữ chuột trái kéo · R + Chuột phải xoay · S + Cuộn thu phóng · Phím M nhìn từ trên.",
   },
   {
     id: "camera",
-    badge: "② Cử chỉ tay (Webcam)",
+    badge: "Cử chỉ tay · Webcam",
     title: "Nhận diện 21 khớp tay với Rust WASM",
     body: "Xòe tay kích hoạt · Chỉ 1 ngón chọn · Chụm cái+trỏ nhấc & kéo · 2 ngón đổi công cụ · Nắm tay hủy.",
   },
   {
     id: "voice",
-    badge: "③ Giọng nói tiếng Việt (F2)",
+    badge: "Giọng nói · Phím F2",
     title: "Ra lệnh tự nhiên không cần chạm",
     body: 'Nhấn F2 hoặc bật "Luôn nghe" — ví dụ: "đặt đầu rồng", "phóng to 25%", "xoay 360 độ", "nhìn từ trên xuống".',
   },
   {
     id: "glove",
-    badge: "④ Găng tay ESP32",
+    badge: "Găng tay ESP32",
     title: "Web Serial 115200 baud & Mock sẵn có",
     body: "Kết nối USB ESP32 trực tiếp hoặc bật chế độ Giả lập & 5 thanh trượt ngón tay để trình diễn không cần phần cứng.",
   },

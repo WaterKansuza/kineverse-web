@@ -130,6 +130,15 @@ export class UnitySceneHost {
     this.partsMouse?.cancel();
   }
 
+  setTheme() {}
+
+  setEnvironment() {}
+
+  /** @param {boolean} paused */
+  setPaused(paused) {
+    if (paused) this.cancelTransientInput();
+  }
+
   /** @param {number[]} pointer */
   pointAt(pointer) {
     return this.partsMouse?.pointAt(pointer) ?? null;

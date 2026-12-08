@@ -447,7 +447,7 @@ test("regression: onaudiostart before network error does not reset networkRetrie
   instances[1].onerror({ error: "network" });
   assert.equal(voice.sttBackend, "whisper");
   assert.equal(whisper.startCalls.length, 1);
-  assert.equal(store.get("kineverse.sttBackend"), "whisper");
+  assert.equal(store.get("spacemotion.sttBackend"), "whisper");
 
   voice.stopListening();
 });
@@ -482,7 +482,7 @@ test("setSttBackend switches live while active and persists preference in storag
   assert.equal(instances[0].aborted, true);
   assert.equal(whisper.startCalls.length, 1);
   assert.equal(whisper.startCalls[0].continuous, true);
-  assert.equal(store.get("kineverse.sttBackend"), "whisper");
+  assert.equal(store.get("spacemotion.sttBackend"), "whisper");
   assert.deepEqual(backendEvents, ["webspeech", "whisper"]);
 
   voice.stopListening();
@@ -544,7 +544,7 @@ test("VoiceSession supports independent listenLang and replyLang toggles with pe
   // 2. Switch replyLang -> en (does not restart active listening)
   assert.equal(voice.setReplyLang("en"), true);
   assert.equal(voice.replyLang, "en");
-  assert.equal(store.get("kineverse.voiceReplyLang"), "en");
+  assert.equal(store.get("spacemotion.voiceReplyLang"), "en");
   await voice.handle("rotate 90 degrees");
   assert.equal(spokenLangs[1].lang, "en");
   assert.match(ui.reply, /Rotate selected part 90° clockwise/);
@@ -552,7 +552,7 @@ test("VoiceSession supports independent listenLang and replyLang toggles with pe
   // 3. Switch listenLang -> vi while active restarts Web Speech with vi-VN
   assert.equal(voice.setListenLang("vi"), true);
   assert.equal(voice.listenLang, "vi");
-  assert.equal(store.get("kineverse.voiceListenLang"), "vi");
+  assert.equal(store.get("spacemotion.voiceListenLang"), "vi");
   assert.equal(instances.length, 2);
   assert.equal(instances[1].lang, "vi-VN");
 

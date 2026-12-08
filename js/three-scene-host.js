@@ -22,6 +22,21 @@ export class ThreeSceneHost {
     this._topView = false;
   }
 
+  /** @param {"light" | "dark"} theme */
+  setTheme(theme) {
+    this.scene.setTheme?.(theme);
+  }
+
+  /** @param {"lab" | "river" | "studio"} envId */
+  setEnvironment(envId) {
+    this.scene.setEnvironment?.(envId);
+  }
+
+  /** @param {boolean} paused */
+  setPaused(paused) {
+    this.scene.setPaused?.(paused);
+  }
+
   /** @param {"mouse" | "camera" | "glove"} src */
   setControlSource(src) {
     this.scene.setControlSource(src);

@@ -73,15 +73,19 @@ const PIECE_SPECS = [
 ];
 
 export class DragonScene3D {
-  constructor(containerEl, { onStageStatus, onProgress, onSelectInfo }) {
+  constructor(containerEl, { onStageStatus, onProgress, onSelectInfo, theme = "light", environment = "lab" }) {
     this.container = containerEl;
     this.onStageStatus = onStageStatus;
     this.onProgress = onProgress;
     this.onSelectInfo = onSelectInfo;
+    this.theme = theme === "dark" ? "dark" : "light";
+    this.environment = ["lab", "river", "studio"].includes(environment) ? environment : "lab";
+    this.paused = false;
+    this._rafId = null;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x090f1c);
-    this.scene.fog = new THREE.FogExp2(0x090f1c, 0.045);
+    this.scene.background = new THREE.Color(0xedeae2);
+    this.scene.fog = new THREE.FogExp2(0xedeae2, 0.042);
 
     const w = containerEl.clientWidth || 800;
     const h = containerEl.clientHeight || 520;
@@ -115,9 +119,20 @@ export class DragonScene3D {
     this.mouseDrag = false;
     this.lastMouse = { x: 0, y: 0 };
 
+    this._envGroup = new THREE.Group();
+    this.scene.add(this._envGroup);
+    this._waterMesh = null;
+    this._waterBaseZ = null;
+    this._lampMat = null;
+    this._studioSpot = null;
+    this._envRefs = {};
+
     this._buildLabEnvironment();
+    this.setEnvironment(this.environment);
     this._bindMouseEvents();
-    this._onResize = () => this._resize();
+    this._onResize = () => {
+      if (!this.paused && !this.disposed) this._resize();
+    };
     window.addEventListener("resize", this._onResize);
 
     this.disposed = false;
@@ -126,59 +141,340 @@ export class DragonScene3D {
   }
 
   _buildLabEnvironment() {
-    const ambient = new THREE.AmbientLight(0xdbeafe, 0.65);
-    this.scene.add(ambient);
+    this._ambientLight = new THREE.AmbientLight(0xfffdf8, 0.9);
+    this.scene.add(this._ambientLight);
 
-    const dirLight = new THREE.DirectionalLight(0xffffff, 1.35);
-    dirLight.position.set(4.5, 8.5, 5.5);
-    dirLight.castShadow = true;
-    dirLight.shadow.mapSize.set(1024, 1024);
-    this.scene.add(dirLight);
+    this._dirLight = new THREE.DirectionalLight(0xffffff, 1.35);
+    this._dirLight.position.set(4.5, 8.5, 5.5);
+    this._dirLight.castShadow = true;
+    this._dirLight.shadow.mapSize.set(1024, 1024);
+    this.scene.add(this._dirLight);
 
-    const rimLight = new THREE.PointLight(0x38bdf8, 1.2, 16);
-    rimLight.position.set(-4, 4, -3);
-    this.scene.add(rimLight);
-
-    // Sàn phòng Lab
-    const grid = new THREE.GridHelper(18, 24, 0x1e3a5f, 0x111d33);
-    grid.position.y = -0.85;
-    this.scene.add(grid);
-
-    // Bàn thí nghiệm trung tâm (mặt bàn ở y = 0)
-    const tableTop = new THREE.Mesh(
-      new THREE.BoxGeometry(6.8, 0.16, 4.2),
-      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.55, metalness: 0.25 })
-    );
-    tableTop.position.set(0, -0.08, 0);
-    tableTop.receiveShadow = true;
-    this.scene.add(tableTop);
-
-    const legGeo = new THREE.BoxGeometry(0.16, 0.75, 0.16);
-    const legMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.5, roughness: 0.4 });
-    for (const lx of [-3.1, 3.1]) {
-      for (const lz of [-1.8, 1.8]) {
-        const leg = new THREE.Mesh(legGeo, legMat);
-        leg.position.set(lx, -0.47, lz);
-        this.scene.add(leg);
-      }
-    }
+    this._rimLight = new THREE.PointLight(0x1d4ed8, 0.65, 16);
+    this._rimLight.position.set(-4, 4, -3);
+    this.scene.add(this._rimLight);
 
     // Vùng Ghost định hướng lắp ghép trên bàn
     this.ghostGroup = new THREE.Group();
-    const ghostMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
+    this._ghostMat = new THREE.MeshBasicMaterial({
+      color: 0x1d4ed8,
       wireframe: true,
       transparent: true,
-      opacity: 0.22,
+      opacity: 0.28,
     });
     for (const spec of PIECE_SPECS) {
-      const g = new THREE.Mesh(new THREE.BoxGeometry(...spec.size), ghostMat);
+      const g = new THREE.Mesh(new THREE.BoxGeometry(...spec.size), this._ghostMat);
       g.position.set(...spec.target);
       this.ghostGroup.add(g);
     }
     this.scene.add(this.ghostGroup);
 
     this.onStageStatus?.({ id: "environment", label: "Địa hình Lab", status: "ready", progress: 100 });
+  }
+
+  _clearEnvGroup() {
+    this._waterMesh = null;
+    this._waterBaseZ = null;
+    this._lampMat = null;
+    if (this._studioSpot) {
+      this.scene.remove(this._studioSpot.target);
+      this.scene.remove(this._studioSpot);
+      this._studioSpot = null;
+    }
+    this._envRefs = {};
+    while (this._envGroup.children.length > 0) {
+      const child = this._envGroup.children.pop();
+      child?.traverse?.((obj) => {
+        obj.geometry?.dispose?.();
+        if (Array.isArray(obj.material)) obj.material.forEach((m) => m?.dispose?.());
+        else obj.material?.dispose?.();
+      });
+    }
+  }
+
+  _rebuildEnvironment() {
+    this._clearEnvGroup();
+
+    if (this.environment === "river") {
+      const riverBedMat = new THREE.MeshStandardMaterial({ color: 0x162436, roughness: 0.95 });
+      const riverBed = new THREE.Mesh(new THREE.PlaneGeometry(36, 26), riverBedMat);
+      riverBed.rotation.x = -Math.PI / 2;
+      riverBed.position.y = -0.62;
+      this._envGroup.add(riverBed);
+
+      const waterGeo = new THREE.PlaneGeometry(30, 22, 28, 20);
+      const posAttr = waterGeo.attributes.position;
+      this._waterBaseZ = new Float32Array(posAttr.count);
+      for (let i = 0; i < posAttr.count; i++) {
+        this._waterBaseZ[i] = posAttr.getZ(i);
+      }
+      const waterMat = new THREE.MeshStandardMaterial({
+        color: 0x1f5c85,
+        roughness: 0.22,
+        metalness: 0.45,
+        transparent: true,
+        opacity: 0.9,
+      });
+      this._waterMesh = new THREE.Mesh(waterGeo, waterMat);
+      this._waterMesh.rotation.x = -Math.PI / 2;
+      this._waterMesh.position.y = -0.24;
+      this._waterMesh.receiveShadow = true;
+      this._envGroup.add(this._waterMesh);
+
+      const concreteMat = new THREE.MeshStandardMaterial({ color: 0xc2bdb0, roughness: 0.78, metalness: 0.08 });
+      const roadMat = new THREE.MeshStandardMaterial({ color: 0x3b4048, roughness: 0.85, metalness: 0.06 });
+      const stripeMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
+      const railMat = new THREE.MeshStandardMaterial({ color: 0x717882, metalness: 0.55, roughness: 0.35 });
+      const poleMat = new THREE.MeshStandardMaterial({ color: 0x4b5563, metalness: 0.6, roughness: 0.35 });
+      this._lampMat = new THREE.MeshStandardMaterial({
+        color: 0xfef3c7,
+        emissive: 0xf59e0b,
+        emissiveIntensity: 0.15,
+        roughness: 0.2,
+      });
+
+      // Bệ trung tâm nhẹ tại cao độ y = 0 hỗ trợ chi tiết chưa ghép
+      const apronMat = new THREE.MeshStandardMaterial({
+        color: 0x94a3b8,
+        roughness: 0.65,
+        metalness: 0.15,
+        transparent: true,
+        opacity: 0.48,
+      });
+      const apron = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.06, 3.6), apronMat);
+      apron.position.set(0, -0.03, 0);
+      apron.receiveShadow = true;
+      this._envGroup.add(apron);
+
+      // 2 bờ kè sông Hàn + đường dẫn + lan can + đèn bờ
+      for (const side of [-1, 1]) {
+        const bank = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.7, 14), concreteMat);
+        bank.position.set(side * 5.7, -0.35, 0);
+        bank.receiveShadow = true;
+        this._envGroup.add(bank);
+
+        const road = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.04, 2.2), roadMat);
+        road.position.set(side * 5.7, 0.02, 0);
+        road.receiveShadow = true;
+        this._envGroup.add(road);
+
+        for (let sx = -1.6; sx <= 1.6; sx += 1.1) {
+          const dash = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.01, 0.09), stripeMat);
+          dash.position.set(side * 5.7 + sx, 0.045, 0);
+          this._envGroup.add(dash);
+        }
+
+        const wallRail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.22, 13.8), railMat);
+        wallRail.position.set(side * 2.95, 0.11, 0);
+        this._envGroup.add(wallRail);
+
+        for (const lz of [-4.5, -1.8, 1.8, 4.5]) {
+          const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 0.9, 8), poleMat);
+          pole.position.set(side * 3.15, 0.45, lz);
+          const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 10), this._lampMat);
+          bulb.position.set(side * 3.15, 0.94, lz);
+          this._envGroup.add(pole, bulb);
+        }
+      }
+
+      // Skyline Đà Nẵng phía xa
+      const skyMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.75, metalness: 0.15 });
+      const towerSpecs = [
+        [-8.2, 2.6, -9.2, 1.2, 1.0],
+        [-6.1, 3.8, -9.6, 1.1, 1.1],
+        [-3.9, 2.2, -10.1, 1.4, 1.0],
+        [-1.6, 4.4, -10.5, 1.15, 1.15],
+        [0.9, 3.1, -9.8, 1.3, 1.0],
+        [3.3, 4.9, -10.4, 1.1, 1.1],
+        [5.8, 2.7, -9.5, 1.35, 1.0],
+        [8.1, 3.5, -9.3, 1.2, 1.0],
+      ];
+      for (const [tx, th, tz, tw, td] of towerSpecs) {
+        const b = new THREE.Mesh(new THREE.BoxGeometry(tw, th, td), skyMat);
+        b.position.set(tx, th / 2 - 0.55, tz);
+        this._envGroup.add(b);
+      }
+
+      this._envRefs = { riverBedMat, waterMat, concreteMat, roadMat, apronMat, skyMat };
+      return;
+    }
+
+    if (this.environment === "studio") {
+      const floorMat = new THREE.MeshStandardMaterial({ color: 0xe6e3da, roughness: 0.88, metalness: 0.05 });
+      const floor = new THREE.Mesh(new THREE.CylinderGeometry(14, 14, 0.08, 64), floorMat);
+      floor.position.y = -0.36;
+      floor.receiveShadow = true;
+      this._envGroup.add(floor);
+
+      const plinthBaseMat = new THREE.MeshStandardMaterial({ color: 0xd4cfc3, roughness: 0.55, metalness: 0.15 });
+      const plinthTopMat = new THREE.MeshStandardMaterial({ color: 0xf4f1ea, roughness: 0.42, metalness: 0.18 });
+      const rimMetalMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.25, metalness: 0.72 });
+
+      const lower = new THREE.Mesh(new THREE.CylinderGeometry(4.5, 4.7, 0.16, 64), plinthBaseMat);
+      lower.position.y = -0.24;
+      lower.receiveShadow = true;
+      this._envGroup.add(lower);
+
+      const upper = new THREE.Mesh(new THREE.CylinderGeometry(3.75, 3.85, 0.16, 64), plinthTopMat);
+      upper.position.y = -0.08;
+      upper.receiveShadow = true;
+      this._envGroup.add(upper);
+
+      const outerRing = new THREE.Mesh(new THREE.TorusGeometry(3.76, 0.025, 10, 72), rimMetalMat);
+      outerRing.rotation.x = Math.PI / 2;
+      outerRing.position.y = 0.005;
+      this._envGroup.add(outerRing);
+
+      // Vòng chia vạch góc 0°–360° hỗ trợ kiểm tra xoay
+      const tickMat = new THREE.MeshBasicMaterial({ color: 0x1d4ed8, transparent: true, opacity: 0.55 });
+      const majorTickMat = new THREE.MeshBasicMaterial({ color: 0xb4690e, transparent: true, opacity: 0.85 });
+      for (let deg = 0; deg < 360; deg += 10) {
+        const isMajor = deg % 90 === 0;
+        const rad = (deg * Math.PI) / 180;
+        const len = isMajor ? 0.34 : deg % 30 === 0 ? 0.22 : 0.12;
+        const tick = new THREE.Mesh(
+          new THREE.BoxGeometry(isMajor ? 0.045 : 0.02, 0.006, len),
+          isMajor ? majorTickMat : tickMat
+        );
+        const r = 3.55 - len / 2;
+        tick.position.set(Math.sin(rad) * r, 0.004, Math.cos(rad) * r);
+        tick.rotation.y = rad;
+        this._envGroup.add(tick);
+      }
+
+      this._studioSpot = new THREE.SpotLight(0xfffbeb, 2.2, 22, Math.PI / 4.2, 0.45, 1.1);
+      this._studioSpot.position.set(0, 9.5, 3.5);
+      this._studioSpot.castShadow = true;
+      this._studioSpot.shadow.mapSize.set(1024, 1024);
+      this._studioSpot.target.position.set(0, 0.5, 0);
+      this.scene.add(this._studioSpot);
+      this.scene.add(this._studioSpot.target);
+
+      this._envRefs = { floorMat, plinthBaseMat, plinthTopMat, rimMetalMat, tickMat, majorTickMat };
+      return;
+    }
+
+    // Mặc định: "lab" (Bàn thí nghiệm + lưới kỹ thuật)
+    const grid = new THREE.GridHelper(18, 24, 0xbcb6a8, 0xdad5c8);
+    grid.position.y = -0.85;
+    this._envGroup.add(grid);
+
+    const tableMat = new THREE.MeshStandardMaterial({ color: 0xdad5c8, roughness: 0.65, metalness: 0.12 });
+    const tableTop = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.16, 4.2), tableMat);
+    tableTop.position.set(0, -0.08, 0);
+    tableTop.receiveShadow = true;
+    this._envGroup.add(tableTop);
+
+    const legGeo = new THREE.BoxGeometry(0.16, 0.75, 0.16);
+    const legMat = new THREE.MeshStandardMaterial({ color: 0x8c877c, metalness: 0.35, roughness: 0.45 });
+    for (const lx of [-3.1, 3.1]) {
+      for (const lz of [-1.8, 1.8]) {
+        const leg = new THREE.Mesh(legGeo, legMat);
+        leg.position.set(lx, -0.47, lz);
+        this._envGroup.add(leg);
+      }
+    }
+
+    this._envRefs = { grid, tableMat, legMat };
+  }
+
+  setEnvironment(envId = "lab") {
+    const next = ["lab", "river", "studio"].includes(envId) ? envId : "lab";
+    this.environment = next;
+    this._rebuildEnvironment();
+    this.setTheme(this.theme);
+  }
+
+  setPaused(paused) {
+    const next = Boolean(paused);
+    if (this.paused === next) return;
+    this.paused = next;
+    if (next) {
+      this.keys.clear();
+      if (this.held) this._releaseHeld();
+      this.mouseDrag = false;
+      this.controls.enabled = false;
+      if (this._rafId != null) {
+        cancelAnimationFrame(this._rafId);
+        this._rafId = null;
+      }
+    } else {
+      this.controls.enabled = this.controlSource === "mouse";
+      this._resize();
+      if (this._rafId == null && !this.disposed) {
+        this._animate();
+      }
+    }
+  }
+
+  setTheme(theme = "light") {
+    this.theme = theme === "dark" ? "dark" : "light";
+    const isDark = this.theme === "dark";
+
+    const bgHex =
+      this.environment === "river"
+        ? isDark ? 0x0b1220 : 0xdde8f2
+        : this.environment === "studio"
+          ? isDark ? 0x16171b : 0xe9e6de
+          : isDark ? 0x141518 : 0xedeae2;
+
+    this.scene.background?.setHex?.(bgHex);
+    if (this.scene.fog?.color) {
+      this.scene.fog.color.setHex(bgHex);
+      this.scene.fog.density = this.environment === "river" ? (isDark ? 0.032 : 0.022) : (isDark ? 0.045 : 0.036);
+    }
+    if (this._ambientLight) {
+      this._ambientLight.color.setHex(isDark ? 0xe6e4df : 0xfffdf8);
+      this._ambientLight.intensity = isDark ? 0.68 : 0.92;
+    }
+    if (this._rimLight) {
+      this._rimLight.color.setHex(isDark ? 0xe5a429 : 0x1d4ed8);
+      this._rimLight.intensity = isDark ? 0.95 : 0.65;
+    }
+    if (this._ghostMat) {
+      this._ghostMat.color.setHex(isDark ? 0x60a5fa : 0x1d4ed8);
+      this._ghostMat.opacity = isDark ? 0.24 : 0.28;
+    }
+
+    const r = this._envRefs;
+    if (this.environment === "lab") {
+      r.tableMat?.color?.setHex(isDark ? 0x22252b : 0xdad5c8);
+      r.legMat?.color?.setHex(isDark ? 0x3a3e47 : 0x8c877c);
+      if (r.grid) {
+        this._envGroup.remove(r.grid);
+        r.grid.geometry?.dispose?.();
+        r.grid.material?.dispose?.();
+        const nextGrid = new THREE.GridHelper(
+          18,
+          24,
+          isDark ? 0x343842 : 0xbcb6a8,
+          isDark ? 0x21242b : 0xdad5c8
+        );
+        nextGrid.position.y = -0.85;
+        this._envGroup.add(nextGrid);
+        r.grid = nextGrid;
+      }
+    } else if (this.environment === "river") {
+      r.riverBedMat?.color?.setHex(isDark ? 0x09111c : 0x1e3b56);
+      r.waterMat?.color?.setHex(isDark ? 0x133857 : 0x2c78a8);
+      r.concreteMat?.color?.setHex(isDark ? 0x2d323b : 0xc2bdb0);
+      r.roadMat?.color?.setHex(isDark ? 0x1c2026 : 0x454a54);
+      r.apronMat?.color?.setHex(isDark ? 0x2a313d : 0xa3b1c2);
+      r.skyMat?.color?.setHex(isDark ? 0x1b2434 : 0x8da0b5);
+      if (this._lampMat) {
+        this._lampMat.emissiveIntensity = isDark ? 2.1 : 0.15;
+      }
+    } else if (this.environment === "studio") {
+      r.floorMat?.color?.setHex(isDark ? 0x17191d : 0xe6e3da);
+      r.plinthBaseMat?.color?.setHex(isDark ? 0x23262d : 0xd4cfc3);
+      r.plinthTopMat?.color?.setHex(isDark ? 0x2c3039 : 0xf4f1ea);
+      r.rimMetalMat?.color?.setHex(isDark ? 0x64748b : 0x94a3b8);
+      r.tickMat?.color?.setHex(isDark ? 0x60a5fa : 0x1d4ed8);
+      r.majorTickMat?.color?.setHex(isDark ? 0xe5a429 : 0xb4690e);
+      if (this._studioSpot) {
+        this._studioSpot.intensity = isDark ? 3.2 : 2.1;
+      }
+    }
   }
 
   async _startProgressiveLoad() {
@@ -303,7 +599,7 @@ export class DragonScene3D {
 
   setControlSource(src) {
     this.controlSource = src;
-    this.controls.enabled = src === "mouse";
+    this.controls.enabled = !this.paused && src === "mouse";
     if (src !== "mouse" && this.held) {
       this._releaseHeld();
     }
@@ -390,7 +686,7 @@ export class DragonScene3D {
     };
 
     dom.addEventListener("pointerdown", (e) => {
-      if (this.controlSource !== "mouse" || e.button !== 0) return;
+      if (this.paused || this.disposed || this.controlSource !== "mouse" || e.button !== 0) return;
       const n = toNorm(e);
       const hit = this._pickAtNorm(n.x, n.y);
       if (hit && !hit.snapped) {
@@ -406,7 +702,7 @@ export class DragonScene3D {
     });
 
     window.addEventListener("pointermove", (e) => {
-      if (this.controlSource !== "mouse" || !this.mouseDrag || !this.held) return;
+      if (this.paused || this.disposed || this.controlSource !== "mouse" || !this.mouseDrag || !this.held) return;
       const dx = e.clientX - this.lastMouse.x;
       const dy = e.clientY - this.lastMouse.y;
       this.lastMouse = { x: e.clientX, y: e.clientY };
@@ -423,14 +719,14 @@ export class DragonScene3D {
       if (this.mouseDrag) {
         this.mouseDrag = false;
         this._releaseHeld();
-        if (this.controlSource === "mouse") this.controls.enabled = true;
+        if (!this.paused && this.controlSource === "mouse") this.controls.enabled = true;
       }
     });
 
     dom.addEventListener(
       "wheel",
       (e) => {
-        if (this.controlSource !== "mouse" || !this.held) return;
+        if (this.paused || this.disposed || this.controlSource !== "mouse" || !this.held) return;
         e.preventDefault();
         if (e.ctrlKey || this.toolMode === "SCALE") {
           const s = Math.max(0.5, Math.min(1.8, this.held.mesh.scale.x + (e.deltaY < 0 ? 0.06 : -0.06)));
@@ -443,7 +739,8 @@ export class DragonScene3D {
     );
 
     window.addEventListener("keydown", (e) => {
-      if (e.target.tagName === "INPUT") return;
+      if (this.paused || this.disposed) return;
+      if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
       this.keys.add(e.key.toLowerCase());
       if (e.key.toLowerCase() === "m") this.cycleToolMode();
       if (e.key.toLowerCase() === "r" && !e.shiftKey) this.resetAssembly();
@@ -541,8 +838,22 @@ export class DragonScene3D {
   }
 
   _animate() {
-    if (this.disposed) return;
-    requestAnimationFrame(() => this._animate());
+    if (this.disposed || this.paused) {
+      this._rafId = null;
+      return;
+    }
+    this._rafId = requestAnimationFrame(() => this._animate());
+
+    if (this._waterMesh && this._waterBaseZ) {
+      const t = performance.now() * 0.0014;
+      const pos = this._waterMesh.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        const y = pos.getY(i);
+        pos.setZ(i, this._waterBaseZ[i] + Math.sin(x * 0.65 + t) * 0.025 + Math.cos(y * 0.8 + t * 0.85) * 0.018);
+      }
+      pos.needsUpdate = true;
+    }
 
     // Di chuyển nhẹ bằng WASD
     if (this.controlSource === "mouse" && this.keys.size > 0) {
@@ -571,6 +882,11 @@ export class DragonScene3D {
 
   dispose() {
     this.disposed = true;
+    if (this._rafId != null) {
+      cancelAnimationFrame(this._rafId);
+      this._rafId = null;
+    }
+    this._clearEnvGroup();
     window.removeEventListener("resize", this._onResize);
     this.renderer.dispose();
   }

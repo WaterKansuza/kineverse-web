@@ -54,13 +54,18 @@ export function extractRemainingTail(fullFinalText, committedText) {
   return fullFinalText;
 }
 
-const STT_STORAGE_KEY = "kineverse.sttBackend";
-const LISTEN_LANG_STORAGE_KEY = "kineverse.voiceListenLang";
-const REPLY_LANG_STORAGE_KEY = "kineverse.voiceReplyLang";
+const STT_STORAGE_KEY = "spacemotion.sttBackend";
+const LISTEN_LANG_STORAGE_KEY = "spacemotion.voiceListenLang";
+const REPLY_LANG_STORAGE_KEY = "spacemotion.voiceReplyLang";
+const LEGACY_STORAGE_KEYS = Object.freeze({
+  [STT_STORAGE_KEY]: "kineverse.sttBackend",
+  [LISTEN_LANG_STORAGE_KEY]: "kineverse.voiceListenLang",
+  [REPLY_LANG_STORAGE_KEY]: "kineverse.voiceReplyLang",
+});
 
 function readStoredBackend(storage) {
   try {
-    const val = storage?.getItem?.(STT_STORAGE_KEY);
+    const val = storage?.getItem?.(STT_STORAGE_KEY) ?? storage?.getItem?.("kineverse.sttBackend");
     return val === "whisper" || val === "webspeech" ? val : null;
   } catch {
     return null;
@@ -69,7 +74,7 @@ function readStoredBackend(storage) {
 
 function readStoredLang(storage, key) {
   try {
-    const val = storage?.getItem?.(key);
+    const val = storage?.getItem?.(key) ?? storage?.getItem?.(LEGACY_STORAGE_KEYS[key]);
     return val === "en" || val === "vi" ? val : null;
   } catch {
     return null;

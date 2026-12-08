@@ -1,9 +1,9 @@
 /**
  * Docked / Floating Controls Panel state model + DOM binder.
- * Persists pin preference under localStorage["kineverse.controlsPinned"].
+ * Persists pin preference under localStorage["spacemotion.controlsPinned"].
  */
 
-const STORAGE_KEY = "kineverse.controlsPinned";
+const STORAGE_KEY = "spacemotion.controlsPinned";
 
 export class ControlsPanelModel {
   /** @param {{ initialPinned?: boolean }} [opts] */
@@ -54,7 +54,8 @@ export class ControlsPanelModel {
 
 function readStoredPin(storage) {
   try {
-    return storage?.getItem(STORAGE_KEY) === "1";
+    const val = storage?.getItem(STORAGE_KEY) ?? storage?.getItem("kineverse.controlsPinned");
+    return val === "1";
   } catch {
     return false;
   }
@@ -99,7 +100,10 @@ export function bindControlsPanel({
     if (pinBtn) {
       pinBtn.setAttribute("aria-pressed", String(model.pinned));
       pinBtn.classList.toggle("pinned", model.pinned);
-      pinBtn.textContent = model.pinned ? "📌 Đã ghim" : "📌 Ghim";
+      const labelEl = pinBtn.querySelector?.(".btn-label");
+      const text = model.pinned ? "Đã ghim" : "Ghim";
+      if (labelEl) labelEl.textContent = text;
+      else pinBtn.textContent = text;
     }
 
     const docked = model.isDocked();

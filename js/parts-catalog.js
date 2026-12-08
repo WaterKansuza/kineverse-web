@@ -1,5 +1,5 @@
 /**
- * Canonical 8-Part catalog for KINEVERSE Dragon Bridge (Unity Part Tray, Voice NLU, Three.js fallback, API).
+ * Canonical 8-Part catalog for SpaceMotion Dragon Bridge (Unity Part Tray, Voice NLU, Three.js fallback, API).
  * @typedef {Object} PartSpec
  * @property {number} index
  * @property {string} label

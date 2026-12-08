@@ -1,4 +1,4 @@
-# KINEVERSE 3D · Virtual Engineering Lab (Web Edition)
+# SpaceMotion · Virtual Engineering Lab (Web Edition)
 
 > **Dự án Nghiên cứu Khoa học (NCKH UTT)** — Phòng thí nghiệm mô hình kỹ thuật 3D trên nền tảng Web dành cho học sinh, sinh viên thực hành lắp ghép và tương tác không cần phần cứng đắt tiền.
 >
@@ -238,7 +238,7 @@ sequenceDiagram
 - Hỗ trợ raycasting theo con trỏ tay hoặc chuột, 3 công cụ (`MOVE`, `ROTATE`, `SCALE`), di chuyển góc nhìn (`WASD` / chuột phải / swipe), và **hít tự động (Magnetic Snap)** khi đưa mảnh tới gần vị trí đích (`dist < 0.58`), cập nhật bộ đếm `Lắp ghép: X / 6`.
 
 ### 5. Lưu & Xuất dữ liệu thực nghiệm (`api/experiment.js` & `api/models.js`)
-- Nút **Xuất Log** tổng hợp JSON gồm: nguồn đang dùng (`source`), engine xử lý (`rust-wasm` / `js-fallback`), số bước lắp ghép hoàn thành (`completedSteps / totalSteps`), thời gian xử lý trung bình (`meanComputeUs`), đồng thời gửi `POST ./api/experiment` lên Vercel Serverless Function và tải xuống file `kineverse-demo-<timestamp>.json` về máy.
+- Nút **Xuất Log** tổng hợp JSON gồm: nguồn đang dùng (`source`), engine xử lý (`rust-wasm` / `js-fallback`), số bước lắp ghép hoàn thành (`completedSteps / totalSteps`), thời gian xử lý trung bình (`meanComputeUs`), đồng thời gửi `POST ./api/experiment` lên Vercel Serverless Function và tải xuống file `spacemotion-demo-<timestamp>.json` về máy.
 
 ---
 

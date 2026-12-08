@@ -1,6 +1,6 @@
-# KINEVERSE Web Virtual Lab
+# SpaceMotion Web Virtual Lab
 
-The browser-based 3D assembly lab for KINEVERSE, supporting Unity WebGL (primary), Three.js fallback, webcam hand gestures, ESP32 sensor gloves, and Vietnamese voice control.
+The browser-based 3D assembly lab for SpaceMotion, supporting Unity WebGL (primary), Three.js fallback, webcam hand gestures, ESP32 sensor gloves, and bilingual EN/VI voice control.
 
 ## Language
 
