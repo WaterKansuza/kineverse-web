@@ -212,13 +212,20 @@ function bindVoice(controller, sceneHost) {
       return;
     }
     if (st.state === "listening") {
-      const label =
-        lang === "en"
-          ? `Listening (${listen.toUpperCase()})…`
-          : `Đang nghe (${listen.toUpperCase()})…`;
+      const label = st.continuous && !st.speaking
+        ? (lang === "en"
+            ? `Always listening (${listen.toUpperCase()}) — speak next…`
+            : `Luôn nghe (${listen.toUpperCase()}) — nói lệnh tiếp…`)
+        : (lang === "en"
+            ? `Listening (${listen.toUpperCase()})…`
+            : `Đang nghe (${listen.toUpperCase()})…`);
       const suggestions = st.speaking
         ? []
-        : getFollowupSuggestions({ listenLang: listen, hasPlaced: Boolean(st.hasPlaced) });
+        : getFollowupSuggestions({
+            actions: st.lastActions || [],
+            listenLang: listen,
+            hasPlaced: Boolean(st.hasPlaced),
+          });
       voiceHud.setState("listening", {
         label,
         text: st.ready === false ? (lang === "en" ? "Initializing speech engine…" : "Đang khởi tạo bộ nhận giọng nói…") : "",
@@ -260,6 +267,7 @@ function bindVoice(controller, sceneHost) {
           listenLang: listen,
           hasPlaced: Boolean(st.hasPlaced),
         }),
+        persistent: Boolean(st.continuous),
       });
       return;
     }
@@ -272,6 +280,7 @@ function bindVoice(controller, sceneHost) {
           listenLang: listen,
           hasPlaced: Boolean(st.hasPlaced),
         }),
+        persistent: Boolean(st.continuous),
       });
     }
   };

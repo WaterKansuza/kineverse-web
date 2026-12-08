@@ -28,6 +28,7 @@ export function createVietnameseTts(opts = {}) {
   const endpoint = opts.endpoint ?? "./api/tts";
   const defaultVoice = opts.voice ?? "vi-VN-HoaiMyNeural";
   const defaultLang = defaultVoice.startsWith("en-") ? "en" : "vi";
+  const playbackGuardMs = opts.playbackGuardMs ?? null;
   const fetchFn = opts.fetchFn ?? (typeof fetch === "function" ? fetch : null);
   const AudioCtor = opts.AudioCtor ?? (typeof Audio === "function" ? Audio : null);
   const speechSynth =
@@ -145,21 +146,32 @@ export function createVietnameseTts(opts = {}) {
     }
   }
 
-  function playUrl(url) {
+  function playUrl(url, textLen = 40) {
     if (!AudioCtor) {
       speaking = false;
       return Promise.resolve(false);
     }
     return new Promise((resolve) => {
+      clearSpeechGuard();
       const audio = new AudioCtor(url);
       activeAudio = audio;
       speaking = true;
+      let settled = false;
 
       const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        clearSpeechGuard();
         if (activeAudio === audio) activeAudio = null;
         speaking = false;
         resolve(ok);
       };
+
+      const guardTimeoutMs =
+        typeof playbackGuardMs === "number" && playbackGuardMs > 0
+          ? playbackGuardMs
+          : Math.max(5000, textLen * 150);
+      speechGuardTimer = setTimeout(() => finish(false), guardTimeoutMs);
 
       audio.onended = () => finish(true);
       audio.onerror = () => finish(false);
@@ -191,7 +203,7 @@ export function createVietnameseTts(opts = {}) {
       const url = cache.get(cacheKey);
       cache.delete(cacheKey);
       cache.set(cacheKey, url);
-      const ok = await playUrl(url);
+      const ok = await playUrl(url, clean.length);
       if (ok) return true;
       cache.delete(cacheKey);
       try {
@@ -212,7 +224,7 @@ export function createVietnameseTts(opts = {}) {
           const blob = await resp.blob();
           const blobUrl = createObjectUrl(blob);
           setCache(cacheKey, blobUrl);
-          const played = await playUrl(blobUrl);
+          const played = await playUrl(blobUrl, clean.length);
           if (played) return true;
         }
       } catch (err) {

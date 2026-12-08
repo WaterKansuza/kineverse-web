@@ -172,3 +172,34 @@ test("synthesizeTts and createVietnameseTts support English voices and lang rout
   assert.match(requestedUrls[1], /lang=vi&voice=vi-VN-HoaiMyNeural/);
   assert.equal(player.cacheSize, 2);
 });
+
+test("createVietnameseTts playback safety guard clears isSpeaking if audio never emits onended", async () => {
+  class HangingAudio {
+    constructor(src) {
+      this.src = src;
+      this.onended = null;
+      this.onerror = null;
+    }
+    play() {
+      return Promise.resolve();
+    }
+    pause() {}
+  }
+
+  const tts = createVietnameseTts({
+    playbackGuardMs: 25,
+    fetchFn: async () => ({
+      ok: true,
+      headers: { get: () => "audio/mpeg" },
+      blob: async () => ({ size: 32 }),
+    }),
+    AudioCtor: HangingAudio,
+    speechSynthesisObj: null,
+    createObjectUrl: () => "blob:hanging",
+    revokeObjectUrl: () => {},
+  });
+
+  const ok = await tts.speak("Test guard");
+  assert.equal(ok, false);
+  assert.equal(tts.isSpeaking, false);
+});

@@ -722,3 +722,154 @@ test("single-shot stop commits buffered Whisper speech instead of dropping audio
   assert.ok(states.includes("transcribing"));
   assert.ok(states.includes("done"));
 });
+
+test("Always Listen Web Speech executes multiple back-to-back commands, recovers HUD to listening, and clears early-commit even if TTS overlaps isFinal", async () => {
+  const ui = makeUiStub();
+  const listeningCalls = [];
+  ui.setListening = (on, keepOn) => listeningCalls.push([on, keepOn]);
+  const executed = [];
+  const stateLog = [];
+  const instances = [];
+  let speaking = false;
+
+  const voice = createVoiceSession({
+    sceneHost: {
+      placed: new Map(),
+      async performVoiceAction(a) {
+        executed.push(a);
+      },
+    },
+    ui,
+    SpeechRecognitionCtor: createFakeSpeechRecognitionClass(instances),
+    isSpeakingFn: () => speaking,
+    earlyCommitMs: 15,
+    continuousResumeHudMs: 30,
+    restartDelayMs: 5,
+    onVoiceState: (s) => stateLog.push({ state: s.state, continuous: s.continuous, lastActions: s.lastActions }),
+    speakFn: () => {},
+  });
+
+  voice.startListening(true);
+  assert.equal(stateLog.at(-1).state, "listening");
+  assert.equal(stateLog.at(-1).continuous, true);
+
+  // Utterance 1 via interim early-commit (resultIndex 0)
+  instances[0].onresult({
+    resultIndex: 0,
+    results: [{ isFinal: false, 0: { transcript: "place dragon head" } }],
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(executed.length, 1);
+  assert.equal(executed[0].type, "place");
+  assert.equal(stateLog.at(-1).state, "done");
+  assert.equal(stateLog.at(-1).continuous, true);
+
+  // Simulate TTS echo guard active when isFinal arrives for resultIndex 0
+  speaking = true;
+  instances[0].onresult({
+    resultIndex: 0,
+    results: [{ isFinal: true, 0: { transcript: "place dragon head" } }],
+  });
+
+  // Wait for continuousResumeHudMs -> HUD automatically returns to listening!
+  await new Promise((r) => setTimeout(r, 45));
+  assert.equal(stateLog.at(-1).state, "listening");
+  assert.equal(stateLog.at(-1).continuous, true);
+  assert.equal(stateLog.at(-1).lastActions?.[0]?.type, "place");
+
+  // TTS finishes; user speaks command 2 (same or new command) at resultIndex 1
+  speaking = false;
+  instances[0].onresult({
+    resultIndex: 1,
+    results: [
+      { isFinal: true, 0: { transcript: "place dragon head" } },
+      { isFinal: false, 0: { transcript: "scale up dragon head" } },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(executed.length, 2);
+  assert.equal(executed[1].type, "scale");
+
+  // Duplicate isFinal for resultIndex 1 arrives when TTS is quiet -> must NOT clear resume timer
+  instances[0].onresult({
+    resultIndex: 1,
+    results: [
+      { isFinal: true, 0: { transcript: "place dragon head" } },
+      { isFinal: true, 0: { transcript: "scale up dragon head" } },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 45));
+  assert.equal(stateLog.at(-1).state, "listening");
+
+  // Command 3 via direct final at resultIndex 2
+  instances[0].onresult({
+    resultIndex: 2,
+    results: [
+      { isFinal: true, 0: { transcript: "place dragon head" } },
+      { isFinal: true, 0: { transcript: "scale up dragon head" } },
+      { isFinal: true, 0: { transcript: "rotate 90 degrees" } },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(executed.length, 3);
+  assert.equal(executed[2].type, "rotate");
+  assert.deepEqual(listeningCalls, [[true, true]]);
+
+  voice.stopListening();
+  assert.equal(stateLog.at(-1).state, "idle");
+});
+
+test("Always Listen Whisper executes multiple commands and recovers HUD from empty hallucinations", async () => {
+  const ui = makeUiStub();
+  const executed = [];
+  const stateLog = [];
+
+  const whisper = createFakeWhisperStt();
+  const voice = createVoiceSession({
+    sceneHost: {
+      async performVoiceAction(a) {
+        executed.push(a);
+      },
+    },
+    ui,
+    SpeechRecognitionCtor: null,
+    whisperStt: whisper,
+    continuousResumeHudMs: 25,
+    onVoiceState: (s) => stateLog.push({ state: s.state, continuous: s.continuous, speaking: s.speaking }),
+    speakFn: () => {},
+  });
+
+  voice.startListening(true);
+  whisper.emitReady();
+
+  // Command 1
+  whisper.callbacks.onMicActive(true);
+  whisper.callbacks.onTranscribing(true);
+  whisper.emitTranscript("place dragon head");
+  whisper.callbacks.onTranscribing(false);
+  await new Promise((r) => setTimeout(r, 40));
+
+  assert.equal(executed.length, 1);
+  assert.equal(executed[0].type, "place");
+  assert.equal(stateLog.at(-1).state, "listening");
+  assert.equal(stateLog.at(-1).continuous, true);
+
+  // Empty/hallucinated decode -> no transcript -> must immediately return to listening
+  whisper.callbacks.onMicActive(true);
+  whisper.callbacks.onTranscribing(true);
+  whisper.callbacks.onTranscribing(false);
+  assert.equal(stateLog.at(-1).state, "listening");
+
+  // Command 2
+  whisper.callbacks.onMicActive(true);
+  whisper.callbacks.onTranscribing(true);
+  whisper.emitTranscript("scale up dragon head");
+  whisper.callbacks.onTranscribing(false);
+  await new Promise((r) => setTimeout(r, 40));
+
+  assert.equal(executed.length, 2);
+  assert.equal(executed[1].type, "scale");
+  assert.equal(stateLog.at(-1).state, "listening");
+
+  voice.stopListening();
+});
