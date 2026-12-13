@@ -372,6 +372,11 @@
         <div class="kv"><span>Trạng thái</span><b id="cam-status">Chưa bật</b></div>
         <div class="kv"><span>Cử chỉ</span><b id="cam-gesture">--</b></div>
         <div class="kv"><span>Thời gian tính Rust</span><b id="cam-us">-- µs</b></div>
+        <div class="slider-row" style="margin-top:8px;" title="Tăng độ nhạy để co khung nhận diện, giúp đưa tay gần mép camera là con trỏ chạm sát 4 mép web">
+          <span>Độ nhạy</span>
+          <input id="cam-sensitivity" type="range" min="100" max="200" step="5" value="135" />
+          <b id="cam-sensitivity-val">1.35x</b>
+        </div>
       </div>
 
       <!-- Panel Glove ESP32 -->

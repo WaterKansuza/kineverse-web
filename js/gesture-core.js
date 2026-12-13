@@ -13,6 +13,7 @@ const STATIC_TO_ACTION = Object.freeze({
 });
 
 const NO_COOLDOWN_ACTIONS = new Set(["RELEASE", "CANCEL", "RESET"]);
+const WASM_CACHE_VERSION = "2";
 const FIST_TO_PINCH_GRACE_S = 0.34;
 const TIPS = [8, 12, 16, 20];
 const PIPS = [6, 10, 14, 18];
@@ -596,11 +597,33 @@ export class JsFallbackPipeline {
  * @param {{ loadWasm?: () => Promise<any>, onFallback?: (err: unknown) => void }} [options]
  */
 export async function createGestureCore(options = {}) {
+  const isDefaultLoader = !options.loadWasm;
   const loadWasm = options.loadWasm ?? (() => import("../pkg/kineverse_core.js"));
   try {
     const wasmMod = await loadWasm();
-    if (typeof wasmMod.default === "function") await wasmMod.default();
+    let wasmExports = null;
+    if (typeof wasmMod.default === "function") {
+      if (isDefaultLoader) {
+        const wasmUrl = new URL(`../pkg/kineverse_core_bg.wasm?v=${WASM_CACHE_VERSION}`, import.meta.url);
+        wasmExports = await wasmMod.default({ module_or_path: wasmUrl });
+      } else {
+        wasmExports = await wasmMod.default();
+      }
+    }
     const pipeline = new wasmMod.WasmHandPipeline();
+    let twoHandFallback = null;
+    let twoHandWarned = false;
+    const runTwoHandFallback = (err, flat1, hand1, score1, flat2, hand2, score2, aspect, tSec) => {
+      if (!twoHandWarned) {
+        twoHandWarned = true;
+        console.warn("[SpaceMotion] WASM process_two_hands không khả dụng, dùng JS fallback cho 2 tay:", err);
+      }
+      if (!twoHandFallback) twoHandFallback = new JsFallbackPipeline();
+      const t0 = performance.now();
+      const res = twoHandFallback.processTwoHands(flat1, hand1, score1, flat2, hand2, score2, aspect, tSec);
+      return { backend: "js-fallback", elapsedUs: (performance.now() - t0) * 1000, ...res };
+    };
+
     return {
       backend: "rust-wasm",
       process(flatArray, aspect, hand, score, tSec) {
@@ -611,25 +634,43 @@ export async function createGestureCore(options = {}) {
         return { backend: "rust-wasm", elapsedUs, ...parsed };
       },
       processTwoHands(flat1, hand1, score1, flat2, hand2, score2, aspect, tSec) {
-        const t0 = performance.now();
-        const json =
-          typeof pipeline.process_two_hands === "function"
-            ? pipeline.process_two_hands(
-                flat1,
-                hand1 || "right",
-                score1,
-                flat2,
-                hand2 || "left",
-                score2,
-                aspect,
-                tSec
-              )
-            : pipeline.process_landmarks(flat1, aspect, hand1 || "right", score1, tSec);
-        const elapsedUs = (performance.now() - t0) * 1000;
-        const parsed = JSON.parse(json);
-        return { backend: "rust-wasm", elapsedUs, ...parsed };
+        const hasTwoHandExport =
+          typeof pipeline.process_two_hands === "function" &&
+          (!wasmExports || typeof wasmExports.wasmhandpipeline_process_two_hands === "function");
+        if (!hasTwoHandExport) {
+          return runTwoHandFallback(
+            new Error("missing wasmhandpipeline_process_two_hands export"),
+            flat1,
+            hand1,
+            score1,
+            flat2,
+            hand2,
+            score2,
+            aspect,
+            tSec
+          );
+        }
+        try {
+          const t0 = performance.now();
+          const json = pipeline.process_two_hands(
+            flat1,
+            hand1 || "right",
+            score1,
+            flat2,
+            hand2 || "left",
+            score2,
+            aspect,
+            tSec
+          );
+          const elapsedUs = (performance.now() - t0) * 1000;
+          const parsed = JSON.parse(json);
+          return { backend: "rust-wasm", elapsedUs, ...parsed };
+        } catch (err) {
+          return runTwoHandFallback(err, flat1, hand1, score1, flat2, hand2, score2, aspect, tSec);
+        }
       },
       onHandLost(tSec) {
+        twoHandFallback?.onHandLost(tSec);
         const t0 = performance.now();
         const json = pipeline.on_hand_lost(tSec);
         const elapsedUs = (performance.now() - t0) * 1000;
@@ -637,6 +678,7 @@ export async function createGestureCore(options = {}) {
       },
       reset() {
         pipeline.reset();
+        twoHandFallback?.reset();
       },
     };
   } catch (err) {

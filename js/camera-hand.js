@@ -6,6 +6,13 @@
  * - Hỗ trợ chế độ Synthetic Demo Hand (1 tay + 2 tay Zoom/Rotate) để kiểm thử không cần webcam
  */
 
+import {
+  clampSensitivity,
+  computeActiveZoneMargin,
+  DEFAULT_CAMERA_SENSITIVITY,
+  remapCameraResult,
+} from "./camera-mapping.js";
+
 const HAND_CONNECTIONS = [
   [0, 1], [1, 2], [2, 3], [3, 4],
   [0, 5], [5, 6], [6, 7], [7, 8],
@@ -38,13 +45,21 @@ function fillFlatFromPts(pts, flatBuf) {
 }
 
 export class CameraHandController {
-  constructor({ videoEl, canvasEl, gestureCore, onResult, onStatus }) {
+  constructor({
+    videoEl,
+    canvasEl,
+    gestureCore,
+    onResult,
+    onStatus,
+    sensitivity = DEFAULT_CAMERA_SENSITIVITY,
+  }) {
     this.videoEl = videoEl;
     this.canvasEl = canvasEl;
     this.ctx = canvasEl.getContext("2d");
     this.core = gestureCore;
     this.onResult = onResult;
     this.onStatus = onStatus;
+    this.sensitivity = clampSensitivity(sensitivity);
 
     this.landmarker = null;
     this.delegateMode = "GPU";
@@ -58,6 +73,19 @@ export class CameraHandController {
     this.flatBuf = new Float32Array(63);
     this.flatBuf2 = new Float32Array(63);
     this.requestId = 0;
+  }
+
+  setSensitivity(value) {
+    this.sensitivity = clampSensitivity(value);
+    if (!this.running) {
+      this._clearCanvas();
+    }
+  }
+
+  _emitResult(videoEl, handsLms, rawRes, isDemo) {
+    const mappedRes = remapCameraResult(rawRes, this.sensitivity);
+    this._drawFrame(videoEl, handsLms, mappedRes, isDemo);
+    this.onResult?.(mappedRes);
   }
 
   async ensureModel() {
@@ -185,8 +213,7 @@ export class CameraHandController {
           640 / 480,
           elapsed
         );
-        this._drawFrame(null, [lms1, lms2], res, true);
-        this.onResult?.(res);
+        this._emitResult(null, [lms1, lms2], res, true);
         this.rafId = requestAnimationFrame(step);
         return;
       }
@@ -212,8 +239,7 @@ export class CameraHandController {
       const lms = makeSyntheticHand(cx, cy, pose);
       fillFlatFromPts(lms, this.flatBuf);
       const res = this.core.process(this.flatBuf, 640 / 480, "right", 0.98, elapsed);
-      this._drawFrame(null, [lms], res, true);
-      this.onResult?.(res);
+      this._emitResult(null, [lms], res, true);
       this.rafId = requestAnimationFrame(step);
     };
     this.rafId = requestAnimationFrame(step);
@@ -275,8 +301,7 @@ export class CameraHandController {
           w / h,
           tSec
         );
-        this._drawFrame(this.videoEl, [mirrored1, mirrored2], res, false);
-        this.onResult?.(res);
+        this._emitResult(this.videoEl, [mirrored1, mirrored2], res, false);
       } else if (count === 1) {
         const rawLm = detected.landmarks[0];
         const handCat = detected.handednesses?.[0]?.[0];
@@ -286,12 +311,10 @@ export class CameraHandController {
 
         const mirrored = fillFlatBuffer(rawLm, this.flatBuf, true);
         const res = this.core.process(this.flatBuf, w / h, hand, hscore, tSec);
-        this._drawFrame(this.videoEl, [mirrored], res, false);
-        this.onResult?.(res);
+        this._emitResult(this.videoEl, [mirrored], res, false);
       } else {
         const res = this.core.onHandLost(tSec);
-        this._drawFrame(this.videoEl, null, res, false);
-        this.onResult?.(res);
+        this._emitResult(this.videoEl, null, res, false);
       }
     };
     this.rafId = requestAnimationFrame(tick);
@@ -301,6 +324,26 @@ export class CameraHandController {
     const { width, height } = this.canvasEl;
     this.ctx.fillStyle = "#09101d";
     this.ctx.fillRect(0, 0, width, height);
+    this._drawActiveZone(this.ctx, width, height);
+  }
+
+  _drawActiveZone(ctx, W, H) {
+    const margin = computeActiveZoneMargin(this.sensitivity);
+    if (margin <= 0.002) return;
+    const x = margin * W;
+    const y = margin * H;
+    const rw = (1 - 2 * margin) * W;
+    const rh = (1 - 2 * margin) * H;
+    ctx.save();
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.55)";
+    ctx.lineWidth = 1.25;
+    ctx.setLineDash([5, 4]);
+    ctx.strokeRect(x, y, rw, rh);
+    ctx.setLineDash([]);
+    ctx.fillStyle = "rgba(56, 189, 248, 0.78)";
+    ctx.font = "600 10px ui-monospace, monospace";
+    ctx.fillText(`ACTIVE ${this.sensitivity.toFixed(2)}x`, x + 5, y + rh - 5);
+    ctx.restore();
   }
 
   _drawFrame(videoEl, handsLms, res, isDemo) {
@@ -319,6 +362,8 @@ export class CameraHandController {
       ctx.fillStyle = "#09101d";
       ctx.fillRect(0, 0, W, H);
     }
+
+    this._drawActiveZone(ctx, W, H);
 
     if (Array.isArray(handsLms)) {
       const activeColor =
@@ -347,7 +392,9 @@ export class CameraHandController {
       }
     }
 
-    if (res.two_hand && res.primary_pointer && res.secondary_pointer) {
+    const p1 = res.raw_primary_pointer ?? res.primary_pointer;
+    const p2 = res.raw_secondary_pointer ?? res.secondary_pointer;
+    if (res.two_hand && p1 && p2) {
       ctx.save();
       ctx.strokeStyle =
         res.gesture === "TWO_HAND_ROTATE"
@@ -358,17 +405,18 @@ export class CameraHandController {
       ctx.lineWidth = 2;
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
-      ctx.moveTo(res.primary_pointer[0] * W, res.primary_pointer[1] * H);
-      ctx.lineTo(res.secondary_pointer[0] * W, res.secondary_pointer[1] * H);
+      ctx.moveTo(p1[0] * W, p1[1] * H);
+      ctx.lineTo(p2[0] * W, p2[1] * H);
       ctx.stroke();
       ctx.restore();
     }
 
-    if (res.pointer) {
+    const ptr = res.raw_pointer ?? res.pointer;
+    if (ptr) {
       ctx.strokeStyle = res.gesture === "TWO_HAND_ROTATE" ? "#fbbf24" : "#22d3ee";
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(res.pointer[0] * W, res.pointer[1] * H, 10, 0, Math.PI * 2);
+      ctx.arc(ptr[0] * W, ptr[1] * H, 10, 0, Math.PI * 2);
       ctx.stroke();
     }
 

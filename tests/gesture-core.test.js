@@ -235,3 +235,29 @@ test("Two-hand axis lock separates TWO_HAND_ZOOM and TWO_HAND_ROTATE in both WAS
     assert.equal(lastRot.events.some((e) => e.action === "SCALE"), false, `${name} suppress SCALE`);
   }
 });
+
+test("createGestureCore falls back seamlessly if stale WASM throws missing process_two_hands", async () => {
+  class StaleWasmPipeline {
+    process_landmarks() {
+      return JSON.stringify({ gesture: "OPEN_PALM", raw: "OPEN_PALM", confidence: 0.9, state: "ACTIVE", pointer: [0.5, 0.5, 0], events: [] });
+    }
+    process_two_hands() {
+      throw new TypeError("wasm.wasmhandpipeline_process_two_hands is not a function");
+    }
+    on_hand_lost() {
+      return JSON.stringify({ gesture: "NO_HAND", raw: "NO_HAND", confidence: 0, state: "NO_HAND", pointer: null, events: [] });
+    }
+    reset() {}
+  }
+
+  const core = await createGestureCore({
+    loadWasm: async () => ({ WasmHandPipeline: StaleWasmPipeline }),
+  });
+
+  const h1 = makeAnatomicalLandmarks(0.65, 0.52, "PINCH");
+  const h2 = makeAnatomicalLandmarks(0.35, 0.52, "PINCH");
+  const res = core.processTwoHands(h1, "right", 0.98, h2, "left", 0.98, 4 / 3, 0.1);
+  assert.equal(res.backend, "js-fallback");
+  assert.equal(res.two_hand, false);
+  assert.ok(Array.isArray(res.pointer));
+});

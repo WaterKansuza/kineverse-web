@@ -5,6 +5,7 @@
 import { bindFullscreen } from "./fullscreen.js";
 import { createGestureCore } from "./gesture-core.js";
 import { CameraHandController } from "./camera-hand.js";
+import { readStoredCameraSensitivity, writeStoredCameraSensitivity } from "./camera-mapping.js";
 import { GloveController } from "./glove-serial.js";
 import { DragonScene3D } from "./scene-dragon.js";
 import { UnityHostBridge } from "./unity-bridge.js";
@@ -582,11 +583,13 @@ async function init() {
   })();
 
   const [gestureCore, sceneHost] = await Promise.all([gesturePromise, sceneHostPromise]);
+  const initialCamSens = readStoredCameraSensitivity(window.localStorage);
 
   const cameraCtrl = new CameraHandController({
     videoEl: $("cam-video"),
     canvasEl: $("cam-preview"),
     gestureCore,
+    sensitivity: initialCamSens,
     onStatus: (txt) => ($("cam-status").textContent = txt),
     onResult: (res) => {
       const lockSuffix =
@@ -777,6 +780,21 @@ async function init() {
     $("cam-status").textContent = "Đã dừng";
     updateHandCursor(controller, sceneHost, null, false);
   });
+
+  const camSensSlider = $("cam-sensitivity");
+  const camSensVal = $("cam-sensitivity-val");
+  if (camSensSlider && camSensVal) {
+    const syncCamSensUi = (s) => {
+      camSensSlider.value = String(Math.round(s * 100));
+      camSensVal.textContent = `${s.toFixed(2)}x`;
+    };
+    syncCamSensUi(cameraCtrl.sensitivity);
+    camSensSlider.addEventListener("input", () => {
+      const saved = writeStoredCameraSensitivity(window.localStorage, Number(camSensSlider.value) / 100);
+      cameraCtrl.setSensitivity(saved);
+      syncCamSensUi(saved);
+    });
+  }
 
   $("btn-glove-serial").addEventListener("click", async () => {
     controller.setSource("glove");

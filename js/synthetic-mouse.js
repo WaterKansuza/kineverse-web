@@ -1,10 +1,9 @@
-// Expand reach near the left edge while preserving the centre of the canvas.
+// Active Zone 4-edge remapping is applied upstream in camera-mapping.js / camera-hand.js.
+// Keep extendLeftReach as a symmetric [0..1] pass-through clamp so left edge is not stretched twice.
 export function extendLeftReach(pointer) {
   if (!pointer) return null;
   const [x, y] = pointer;
-  const edge = 0.12;
-  const snap = 0.03;
-  return [x < edge ? Math.max(0, (x - snap) * edge / (edge - snap)) : x, y];
+  return [Math.max(0, Math.min(1, x)), Math.max(0, Math.min(1, y))];
 }
 
 export function createPartsMouse(canvas) {
