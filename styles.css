@@ -516,12 +516,15 @@ body.unity-expanded #unity-fullscreen .icon-compress {
 
 #hand-cursor {
   position: absolute;
+  left: 0;
+  top: 0;
   width: 22px;
   height: 22px;
   border-radius: 999px;
   border: 2px solid var(--accent);
   background: var(--accent-soft);
-  transform: translate(-50%, -50%);
+  transform: translate3d(-100px, -100px, 0) translate(-50%, -50%);
+  will-change: transform;
   pointer-events: none;
   display: none;
   z-index: 4;
@@ -530,7 +533,6 @@ body.unity-expanded #unity-fullscreen .icon-compress {
 #hand-cursor.grab {
   border-color: var(--accent-2);
   background: oklch(0.7 0.14 78 / 0.24);
-  transform: translate(-50%, -50%) scale(0.84);
 }
 
 /* ---------- Flat Hairline Controls Sidebar ---------- */

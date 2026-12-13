@@ -2,8 +2,9 @@
  * Camera Hand Controller:
  * - Chạy MediaPipe Tasks Vision JS (offline tại ../vendor/mediapipe/ & ./models/hand_landmarker.task)
  * - Tự động fallback GPU -> CPU nếu WebGL GPU delegate không khả dụng
- * - Theo dõi tối đa 2 bàn tay (numHands: 2) và đẩy vào Rust WASM (gesture-core.js)
- * - Hỗ trợ chế độ Synthetic Demo Hand (1 tay + 2 tay Zoom/Rotate) để kiểm thử không cần webcam
+ * - Dùng requestVideoFrameCallback + mediaTime thật của camera để triệt tiêu frame trùng & lệch dt
+ * - Tách luồng render preview 60–120 FPS (LandmarkSkeletonSmoother) khỏi nhịp detect 30 FPS
+ * - Hỗ trợ theo dõi tối đa 2 bàn tay (numHands: 2) và Synthetic Demo Hand (1 tay + 2 tay Zoom/Rotate)
  */
 
 import {
@@ -12,6 +13,7 @@ import {
   DEFAULT_CAMERA_SENSITIVITY,
   remapCameraResult,
 } from "./camera-mapping.js";
+import { LandmarkSkeletonSmoother } from "./motion-smoother.js";
 
 const HAND_CONNECTIONS = [
   [0, 1], [1, 2], [2, 3], [3, 4],
@@ -60,6 +62,7 @@ export class CameraHandController {
     this.onResult = onResult;
     this.onStatus = onStatus;
     this.sensitivity = clampSensitivity(sensitivity);
+    this.core?.setSensitivity?.(this.sensitivity);
 
     this.landmarker = null;
     this.delegateMode = "GPU";
@@ -67,25 +70,53 @@ export class CameraHandController {
     this.running = false;
     this.syntheticMode = false;
     this.rafId = 0;
+    this.detectRafId = 0;
+    this.vfcId = 0;
     this.lastDetectMs = 0;
     this.lastVideoTime = -1;
-    this.detectIntervalMs = 33; // ~30 FPS mượt mà mà vẫn nhường GPU cho WebGL 3D
+    this.lastMediaTime = -1;
+    this.detectIntervalMs = 30;
     this.flatBuf = new Float32Array(63);
     this.flatBuf2 = new Float32Array(63);
     this.requestId = 0;
+
+    this.skeletonSmoother = new LandmarkSkeletonSmoother({ smoothTime: 0.038 });
+    this.latestResult = null;
+    this.fpsWindowStartMs = 0;
+    this.fpsWindowFrames = 0;
+    this.baseStatusText = "";
+    this.lowLightWarned = false;
   }
 
   setSensitivity(value) {
     this.sensitivity = clampSensitivity(value);
+    this.core?.setSensitivity?.(this.sensitivity);
     if (!this.running) {
       this._clearCanvas();
     }
   }
 
-  _emitResult(videoEl, handsLms, rawRes, isDemo) {
-    const mappedRes = remapCameraResult(rawRes, this.sensitivity);
-    this._drawFrame(videoEl, handsLms, mappedRes, isDemo);
+  _emitResult(handsLms, rawRes, nowSec) {
+    const mappedRes = rawRes.gain_applied ? rawRes : remapCameraResult(rawRes, this.sensitivity);
+    this.latestResult = mappedRes;
+    this.skeletonSmoother.updateTargets(handsLms, nowSec);
     this.onResult?.(mappedRes);
+  }
+
+  _startPreviewRenderLoop() {
+    if (this.rafId) cancelAnimationFrame(this.rafId);
+    const renderTick = (nowMs) => {
+      if (!this.running) return;
+      this.rafId = requestAnimationFrame(renderTick);
+      const smoothedHands = this.skeletonSmoother.sample(nowMs / 1000);
+      this._drawFrame(
+        this.syntheticMode ? null : this.videoEl,
+        smoothedHands,
+        this.latestResult,
+        this.syntheticMode
+      );
+    };
+    this.rafId = requestAnimationFrame(renderTick);
   }
 
   async ensureModel() {
@@ -133,7 +164,12 @@ export class CameraHandController {
     let timeout;
     const request = navigator.mediaDevices
       .getUserMedia({
-        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
+        video: {
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+          frameRate: { ideal: 30 },
+          facingMode: "user",
+        },
         audio: false,
       })
       .then((stream) => {
@@ -159,8 +195,15 @@ export class CameraHandController {
     this.videoEl.srcObject = this.stream;
     await this.videoEl.play();
     this.core.reset();
+    this.core.setSensitivity?.(this.sensitivity);
     this.running = true;
-    this.onStatus?.(`Webcam (${this.delegateMode}) · ${this.core.backend}`);
+    this.lastMediaTime = -1;
+    this.fpsWindowStartMs = performance.now();
+    this.fpsWindowFrames = 0;
+    this.lowLightWarned = false;
+    this.baseStatusText = `Webcam (${this.delegateMode}) · ${this.core.backend}`;
+    this.onStatus?.(this.baseStatusText);
+    this._startPreviewRenderLoop();
     this._loopWebcam();
   }
 
@@ -169,12 +212,16 @@ export class CameraHandController {
     this.syntheticMode = true;
     this.running = true;
     this.core.reset();
+    this.core.setSensitivity?.(this.sensitivity);
     this.onStatus?.(`Tay giả lập (1 & 2 tay -> ${this.core.backend})`);
     const tStart = performance.now();
+    this._startPreviewRenderLoop();
 
-    const step = () => {
+    const step = (nowMs) => {
       if (!this.running || !this.syntheticMode) return;
-      const elapsed = (performance.now() - tStart) / 1000;
+      this.detectRafId = requestAnimationFrame(step);
+      const elapsed = (nowMs - tStart) / 1000;
+      const nowSec = nowMs / 1000;
       const cycle = elapsed % 14.2;
 
       if (cycle > 5.6 && cycle <= 11.8) {
@@ -213,8 +260,7 @@ export class CameraHandController {
           640 / 480,
           elapsed
         );
-        this._emitResult(null, [lms1, lms2], res, true);
-        this.rafId = requestAnimationFrame(step);
+        this._emitResult([lms1, lms2], res, nowSec);
         return;
       }
 
@@ -239,10 +285,9 @@ export class CameraHandController {
       const lms = makeSyntheticHand(cx, cy, pose);
       fillFlatFromPts(lms, this.flatBuf);
       const res = this.core.process(this.flatBuf, 640 / 480, "right", 0.98, elapsed);
-      this._emitResult(null, [lms], res, true);
-      this.rafId = requestAnimationFrame(step);
+      this._emitResult([lms], res, nowSec);
     };
-    this.rafId = requestAnimationFrame(step);
+    this.detectRafId = requestAnimationFrame(step);
   }
 
   stop() {
@@ -250,74 +295,122 @@ export class CameraHandController {
     this.running = false;
     this.syntheticMode = false;
     this.lastVideoTime = -1;
+    this.lastMediaTime = -1;
     if (this.rafId) cancelAnimationFrame(this.rafId);
+    if (this.detectRafId) cancelAnimationFrame(this.detectRafId);
+    if (this.vfcId && typeof this.videoEl?.cancelVideoFrameCallback === "function") {
+      try {
+        this.videoEl.cancelVideoFrameCallback(this.vfcId);
+      } catch {}
+    }
+    this.rafId = 0;
+    this.detectRafId = 0;
+    this.vfcId = 0;
+    this.skeletonSmoother.reset();
+    this.latestResult = null;
     if (this.stream) {
       for (const track of this.stream.getTracks()) track.stop();
       this.stream = null;
     }
-    this.videoEl.srcObject = null;
+    if (this.videoEl) this.videoEl.srcObject = null;
     this._clearCanvas();
   }
 
+  _processCameraFrame(nowMs, rawMediaTimeSec) {
+    if (this.videoEl.readyState < 2 || !this.landmarker) return;
+    const tSec =
+      rawMediaTimeSec > this.lastMediaTime
+        ? rawMediaTimeSec
+        : Math.max(this.lastMediaTime + 1e-4, nowMs / 1000);
+    this.lastMediaTime = tSec;
+
+    this.fpsWindowFrames += 1;
+    const elapsedWin = nowMs - this.fpsWindowStartMs;
+    if (elapsedWin >= 2000) {
+      const fps = Math.round((this.fpsWindowFrames * 1000) / elapsedWin);
+      this.fpsWindowFrames = 0;
+      this.fpsWindowStartMs = nowMs;
+      if (fps < 24 && !this.lowLightWarned) {
+        this.lowLightWarned = true;
+        this.onStatus?.(`${this.baseStatusText} · Ánh sáng yếu (${fps} FPS)`);
+      } else if (fps >= 24 && this.lowLightWarned) {
+        this.lowLightWarned = false;
+        this.onStatus?.(this.baseStatusText);
+      }
+    }
+
+    const detected = this.landmarker.detectForVideo(this.videoEl, Math.round(nowMs));
+    const w = this.videoEl.videoWidth || 640;
+    const h = this.videoEl.videoHeight || 480;
+    const nowSec = nowMs / 1000;
+
+    const count = detected.landmarks?.length || 0;
+    if (count >= 2) {
+      const parsed = detected.landmarks.slice(0, 2).map((rawLm, idx) => {
+        const handCat = detected.handednesses?.[idx]?.[0];
+        const rawLabel = (handCat?.categoryName || (idx === 0 ? "Right" : "Left")).toLowerCase();
+        // Đảo nhãn tay khi lật gương để tay phải vật lý luôn báo "right"
+        const hand = rawLabel === "left" ? "right" : "left";
+        return {
+          rawLm,
+          hand,
+          score: handCat?.score ?? 0.95,
+        };
+      });
+      parsed.sort((a, b) => (a.hand === b.hand ? 0 : a.hand === "right" ? -1 : 1));
+
+      const mirrored1 = fillFlatBuffer(parsed[0].rawLm, this.flatBuf, true);
+      const mirrored2 = fillFlatBuffer(parsed[1].rawLm, this.flatBuf2, true);
+      const res = this.core.processTwoHands(
+        this.flatBuf,
+        parsed[0].hand,
+        parsed[0].score,
+        this.flatBuf2,
+        parsed[1].hand,
+        parsed[1].score,
+        w / h,
+        tSec
+      );
+      this._emitResult([mirrored1, mirrored2], res, nowSec);
+    } else if (count === 1) {
+      const rawLm = detected.landmarks[0];
+      const handCat = detected.handednesses?.[0]?.[0];
+      const rawLabel = (handCat?.categoryName || "Right").toLowerCase();
+      const hand = rawLabel === "left" ? "right" : "left";
+      const hscore = handCat?.score ?? 0.95;
+
+      const mirrored = fillFlatBuffer(rawLm, this.flatBuf, true);
+      const res = this.core.process(this.flatBuf, w / h, hand, hscore, tSec);
+      this._emitResult([mirrored], res, nowSec);
+    } else {
+      const res = this.core.onHandLost(tSec);
+      this._emitResult(null, res, nowSec);
+    }
+  }
+
   _loopWebcam() {
+    if (typeof this.videoEl?.requestVideoFrameCallback === "function") {
+      const onFrame = (nowMs, metadata) => {
+        if (!this.running || this.syntheticMode) return;
+        this.vfcId = this.videoEl.requestVideoFrameCallback(onFrame);
+        const mediaT = Number.isFinite(metadata?.mediaTime) ? metadata.mediaTime : nowMs / 1000;
+        this._processCameraFrame(nowMs, mediaT);
+      };
+      this.vfcId = this.videoEl.requestVideoFrameCallback(onFrame);
+      return;
+    }
+
     const tick = (nowMs) => {
       if (!this.running || this.syntheticMode) return;
-      this.rafId = requestAnimationFrame(tick);
+      this.detectRafId = requestAnimationFrame(tick);
       if (this.videoEl.readyState < 2) return;
       if (this.videoEl.currentTime === this.lastVideoTime) return;
       if (nowMs - this.lastDetectMs < this.detectIntervalMs) return;
       this.lastDetectMs = nowMs;
       this.lastVideoTime = this.videoEl.currentTime;
-
-      const tSec = nowMs / 1000;
-      const detected = this.landmarker.detectForVideo(this.videoEl, Math.round(nowMs));
-      const w = this.videoEl.videoWidth || 640;
-      const h = this.videoEl.videoHeight || 480;
-
-      const count = detected.landmarks?.length || 0;
-      if (count >= 2) {
-        const parsed = detected.landmarks.slice(0, 2).map((rawLm, idx) => {
-          const handCat = detected.handednesses?.[idx]?.[0];
-          const rawLabel = (handCat?.categoryName || (idx === 0 ? "Right" : "Left")).toLowerCase();
-          // Đảo nhãn tay khi lật gương để tay phải vật lý luôn báo "right"
-          const hand = rawLabel === "left" ? "right" : "left";
-          return {
-            rawLm,
-            hand,
-            score: handCat?.score ?? 0.95,
-          };
-        });
-        parsed.sort((a, b) => (a.hand === b.hand ? 0 : a.hand === "right" ? -1 : 1));
-
-        const mirrored1 = fillFlatBuffer(parsed[0].rawLm, this.flatBuf, true);
-        const mirrored2 = fillFlatBuffer(parsed[1].rawLm, this.flatBuf2, true);
-        const res = this.core.processTwoHands(
-          this.flatBuf,
-          parsed[0].hand,
-          parsed[0].score,
-          this.flatBuf2,
-          parsed[1].hand,
-          parsed[1].score,
-          w / h,
-          tSec
-        );
-        this._emitResult(this.videoEl, [mirrored1, mirrored2], res, false);
-      } else if (count === 1) {
-        const rawLm = detected.landmarks[0];
-        const handCat = detected.handednesses?.[0]?.[0];
-        const rawLabel = (handCat?.categoryName || "Right").toLowerCase();
-        const hand = rawLabel === "left" ? "right" : "left";
-        const hscore = handCat?.score ?? 0.95;
-
-        const mirrored = fillFlatBuffer(rawLm, this.flatBuf, true);
-        const res = this.core.process(this.flatBuf, w / h, hand, hscore, tSec);
-        this._emitResult(this.videoEl, [mirrored], res, false);
-      } else {
-        const res = this.core.onHandLost(tSec);
-        this._emitResult(this.videoEl, null, res, false);
-      }
+      this._processCameraFrame(nowMs, this.videoEl.currentTime);
     };
-    this.rafId = requestAnimationFrame(tick);
+    this.detectRafId = requestAnimationFrame(tick);
   }
 
   _clearCanvas() {
@@ -367,9 +460,9 @@ export class CameraHandController {
 
     if (Array.isArray(handsLms)) {
       const activeColor =
-        res.gesture === "PINCH" || res.gesture === "TWO_HAND_ROTATE"
+        res?.gesture === "PINCH" || res?.gesture === "TWO_HAND_ROTATE"
           ? "#fb923c"
-          : res.gesture === "TWO_HAND_ZOOM"
+          : res?.gesture === "TWO_HAND_ZOOM"
           ? "#22d3ee"
           : "#38bdf8";
 
@@ -392,9 +485,9 @@ export class CameraHandController {
       }
     }
 
-    const p1 = res.raw_primary_pointer ?? res.primary_pointer;
-    const p2 = res.raw_secondary_pointer ?? res.secondary_pointer;
-    if (res.two_hand && p1 && p2) {
+    const p1 = res?.raw_primary_pointer ?? res?.primary_pointer;
+    const p2 = res?.raw_secondary_pointer ?? res?.secondary_pointer;
+    if (res?.two_hand && p1 && p2) {
       ctx.save();
       ctx.strokeStyle =
         res.gesture === "TWO_HAND_ROTATE"
@@ -411,22 +504,22 @@ export class CameraHandController {
       ctx.restore();
     }
 
-    const ptr = res.raw_pointer ?? res.pointer;
+    const ptr = res?.raw_pointer ?? res?.pointer;
     if (ptr) {
-      ctx.strokeStyle = res.gesture === "TWO_HAND_ROTATE" ? "#fbbf24" : "#22d3ee";
+      ctx.strokeStyle = res?.gesture === "TWO_HAND_ROTATE" ? "#fbbf24" : "#22d3ee";
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(ptr[0] * W, ptr[1] * H, 10, 0, Math.PI * 2);
       ctx.stroke();
     }
 
-    if (isDemo || res.two_hand) {
+    if (isDemo || res?.two_hand) {
       ctx.fillStyle = "rgba(251, 191, 36, 0.9)";
       ctx.font = "600 11px ui-monospace, monospace";
       const badge =
-        res.gesture === "TWO_HAND_ZOOM"
+        res?.gesture === "TWO_HAND_ZOOM"
           ? "2-HAND ZOOM"
-          : res.gesture === "TWO_HAND_ROTATE"
+          : res?.gesture === "TWO_HAND_ROTATE"
           ? "2-HAND ROTATE"
           : isDemo
           ? "SYNTHETIC HAND"

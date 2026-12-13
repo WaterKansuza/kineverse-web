@@ -8,7 +8,6 @@ export class WasmHandPipeline {
     on_hand_lost(t_sec: number): string;
     /**
      * Process 21 MediaPipe landmarks flattened as [x0, y0, z0, ..., x20, y20, z20].
-     * Returns a JSON string with gesture, raw, confidence, state, pointer [x, y], and events.
      */
     process_landmarks(flat_xyz: Float32Array | number[], aspect: number, hand: string, hscore: number, t_sec: number): string;
     /**
@@ -17,6 +16,7 @@ export class WasmHandPipeline {
      */
     process_two_hands(flat_h1: Float32Array | number[], hand1: string, score1: number, flat_h2: Float32Array | number[], _hand2: string, score2: number, aspect: number, t_sec: number): string;
     reset(): void;
+    set_sensitivity(s: number): void;
 }
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -37,6 +37,7 @@ export interface InitOutput {
     readonly wasmhandpipeline_process_landmarks: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
     readonly wasmhandpipeline_process_two_hands: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number];
     readonly wasmhandpipeline_reset: (a: number) => void;
+    readonly wasmhandpipeline_set_sensitivity: (a: number, b: number) => void;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

@@ -62,22 +62,26 @@ test("OneEuro3D smooths jitter without lag explosion and resets cleanly", () => 
   assert.deepEqual(p2, { x: 0.9, y: 0.1, z: 0 });
 });
 
-test("JsFallbackPipeline uses pinch midpoint for GRAB/RELEASE and exempts CANCEL from cooldown", () => {
+test("JsFallbackPipeline uses unified knuckle/palm anchor (zero pinch-dip jump) and exempts CANCEL from cooldown", () => {
   const fb = new JsFallbackPipeline();
+  fb.setSensitivity(1.0);
+  const open = makeSyntheticLandmarks(0.5, 0.55, "OPEN_PALM");
   const pinch = makeSyntheticLandmarks(0.5, 0.55, "PINCH");
-  const expectedMidX = (pinch[12] + pinch[24]) * 0.5;
-  const expectedMidY = (pinch[13] + pinch[25]) * 0.5;
+  const expectedAnchorX = 0.5 * pinch[15] + 0.25 * pinch[27] + 0.25 * pinch[0];
+  const expectedAnchorY = 0.5 * pinch[16] + 0.25 * pinch[28] + 0.25 * pinch[1];
 
+  const openRes = fb.process(open, 4 / 3, "right", 0.98, 0.05);
   let grabRes;
   for (let i = 0; i < 4; i++) {
     grabRes = fb.process(pinch, 4 / 3, "right", 0.98, 0.1 + i * 0.033);
   }
   const grabEv = grabRes.events.find((e) => e.action === "GRAB");
   assert.ok(grabEv);
-  assert.ok(Math.abs(grabEv.position.x - expectedMidX) < 1e-6);
-  assert.ok(Math.abs(grabEv.position.y - expectedMidY) < 1e-6);
+  assert.ok(Math.abs(grabEv.position.x - expectedAnchorX) < 1e-4);
+  assert.ok(Math.abs(grabEv.position.y - expectedAnchorY) < 1e-4);
+  assert.ok(Math.hypot(grabRes.pointer[0] - openRes.pointer[0], grabRes.pointer[1] - openRes.pointer[1]) < 1e-4);
 
-  // Immediate FIST transition after PINCH releases with midpoint and fires CANCEL without cooldown block
+  // Immediate FIST transition after PINCH releases with retroactive anchor and fires CANCEL without cooldown block
   const fist = makeSyntheticLandmarks(0.5, 0.55, "FIST");
   let fistRes;
   for (let i = 0; i < 8; i++) {
@@ -260,4 +264,51 @@ test("createGestureCore falls back seamlessly if stale WASM throws missing proce
   assert.equal(res.backend, "js-fallback");
   assert.equal(res.two_hand, false);
   assert.ok(Array.isArray(res.pointer));
+});
+
+test("OneEuro3D isolates XY smoothing from noisy Z fluctuations", () => {
+  const f = new OneEuro3D(0.65, 7.0, 1.2);
+  const xs = [];
+  for (let i = 0; i < 40; i++) {
+    const zNoise = i % 2 === 0 ? 0.12 : -0.12;
+    const xNoise = i % 2 === 0 ? 0.003 : -0.003;
+    const out = f.filter({ x: 0.5 + xNoise, y: 0.5, z: zNoise }, i * 0.033);
+    if (i >= 10) xs.push(out.x);
+  }
+  const mean = xs.reduce((a, b) => a + b, 0) / xs.length;
+  const rms = Math.sqrt(xs.reduce((a, b) => a + (b - mean) ** 2, 0) / xs.length);
+  assert.ok(rms < 0.0008, `XY RMS contaminated by Z: ${rms}`);
+});
+
+test("Stationary hand with webcam jitter stays under 0.001 RMS and rejects 1-frame spikes in both WASM and JS fallback", () => {
+  const base = makeAnatomicalLandmarks(0.5, 0.52, "OPEN_PALM");
+  for (const [name, create, step] of [
+    ["rust-wasm", () => new WasmHandPipeline(), (p, lm, t) => JSON.parse(p.process_landmarks(lm, 4 / 3, "right", 0.98, t))],
+    ["js-fallback", () => new JsFallbackPipeline(), (p, lm, t) => p.process(lm, 4 / 3, "right", 0.98, t)],
+  ]) {
+    const p = create();
+    const xs = [];
+    for (let i = 0; i < 50; i++) {
+      const lm = new Float32Array(base);
+      const jx = Math.sin(i * 1.7) * 0.0035;
+      const jy = Math.cos(i * 2.3) * 0.0035;
+      const jz = Math.sin(i * 3.1) * 0.05;
+      for (let k = 0; k < 21; k++) {
+        lm[k * 3] += jx;
+        lm[k * 3 + 1] += jy;
+        lm[k * 3 + 2] += jz;
+      }
+      const res = step(p, lm, i * 0.033);
+      if (i >= 15) xs.push(res.pointer[0]);
+    }
+    const mean = xs.reduce((a, b) => a + b, 0) / xs.length;
+    const rms = Math.sqrt(xs.reduce((a, b) => a + (b - mean) ** 2, 0) / xs.length);
+    assert.ok(rms < 0.001, `${name} stationary RMS too high: ${rms}`);
+
+    // Inject 1-frame spike > 0.25 -> must be rejected without jumping
+    const spike = makeAnatomicalLandmarks(0.85, 0.52, "OPEN_PALM");
+    const spikeRes = step(p, spike, 50 * 0.033);
+    assert.ok(spikeRes.outliers_rejected >= 1, `${name} should reject spike`);
+    assert.ok(Math.abs(spikeRes.pointer[0] - mean) < 0.05, `${name} should hold near steady anchor on 1-frame spike`);
+  }
 });

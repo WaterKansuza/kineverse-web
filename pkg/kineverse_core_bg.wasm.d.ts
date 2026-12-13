@@ -15,6 +15,7 @@ export const wasmhandpipeline_on_hand_lost: (a: number, b: number) => [number, n
 export const wasmhandpipeline_process_landmarks: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
 export const wasmhandpipeline_process_two_hands: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number];
 export const wasmhandpipeline_reset: (a: number) => void;
+export const wasmhandpipeline_set_sensitivity: (a: number, b: number) => void;
 export const __wbindgen_externrefs: WebAssembly.Table;
 export const __wbindgen_free: (a: number, b: number, c: number) => void;
 export const __wbindgen_malloc: (a: number, b: number) => number;

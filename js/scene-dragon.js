@@ -8,6 +8,7 @@
 
 import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js";
 import { OrbitControls } from "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/controls/OrbitControls.js";
+import { smoothDamp1D } from "./motion-smoother.js";
 
 const PIECE_SPECS = [
   {
@@ -118,6 +119,10 @@ export class DragonScene3D {
     this.keys = new Set();
     this.mouseDrag = false;
     this.lastMouse = { x: 0, y: 0 };
+    this._dragTargetPos = null;
+    this._dragVel = { x: 0, z: 0 };
+    this._grabOffsetXZ = { x: 0, z: 0 };
+    this._lastAnimMs = performance.now();
 
     this._envGroup = new THREE.Group();
     this.scene.add(this._envGroup);
@@ -648,6 +653,12 @@ export class DragonScene3D {
       if (hit && !hit.snapped) {
         this._selectPiece(hit);
         this.held = hit;
+        this._dragTargetPos = hit.mesh.position.clone();
+        this._dragVel = { x: 0, z: 0 };
+        const rayPt = this._intersectDragPlane(this.pointerNorm.x, this.pointerNorm.y, hit.spec.target[1]);
+        this._grabOffsetXZ = rayPt
+          ? { x: hit.mesh.position.x - rayPt.x, z: hit.mesh.position.z - rayPt.z }
+          : { x: 0, z: 0 };
         this._tintPiece(hit, true, true);
       }
     } else if (act === "MOVE") {
@@ -660,7 +671,7 @@ export class DragonScene3D {
         const f = Math.max(0.5, Math.min(1.8, target.mesh.scale.x - (ev.dy || 0) * 0.004));
         target.mesh.scale.setScalar(f);
       } else if (this.held) {
-        this._moveEntryToNorm(this.held, this.pointerNorm.x, this.pointerNorm.y);
+        this._moveEntryToNorm(this.held, this.pointerNorm.x, this.pointerNorm.y, true);
       }
     } else if (act === "SCALE") {
       const target = this.held || this.selected;
@@ -790,17 +801,30 @@ export class DragonScene3D {
     return obj ? obj.userData.pieceEntry : null;
   }
 
-  _moveEntryToNorm(entry, nx, ny) {
+  _intersectDragPlane(nx, ny, targetY) {
     const ndc = new THREE.Vector2(nx * 2 - 1, -(ny * 2 - 1));
     this.raycaster.setFromCamera(ndc, this.camera);
-    const targetY = entry.spec.target[1];
     this.dragPlane.constant = -targetY;
     const pt = new THREE.Vector3();
-    if (this.raycaster.ray.intersectPlane(this.dragPlane, pt)) {
-      entry.mesh.position.x = THREE.MathUtils.clamp(pt.x, -3.2, 3.2);
-      entry.mesh.position.z = THREE.MathUtils.clamp(pt.z, -2.0, 2.0);
-      entry.mesh.position.y = targetY + 0.12;
-      this._tryMagneticSnap(entry);
+    return this.raycaster.ray.intersectPlane(this.dragPlane, pt) ? pt : null;
+  }
+
+  _moveEntryToNorm(entry, nx, ny, smooth = false) {
+    const targetY = entry.spec.target[1];
+    const pt = this._intersectDragPlane(nx, ny, targetY);
+    if (pt) {
+      const offX = smooth ? this._grabOffsetXZ.x : 0;
+      const offZ = smooth ? this._grabOffsetXZ.z : 0;
+      const tx = THREE.MathUtils.clamp(pt.x + offX, -3.2, 3.2);
+      const tz = THREE.MathUtils.clamp(pt.z + offZ, -2.0, 2.0);
+      const ty = targetY + 0.12;
+      if (smooth) {
+        if (!this._dragTargetPos) this._dragTargetPos = new THREE.Vector3(tx, ty, tz);
+        else this._dragTargetPos.set(tx, ty, tz);
+      } else {
+        entry.mesh.position.set(tx, ty, tz);
+        this._tryMagneticSnap(entry);
+      }
     }
   }
 
@@ -825,6 +849,8 @@ export class DragonScene3D {
     if (!this.held) return;
     const entry = this.held;
     this.held = null;
+    this._dragTargetPos = null;
+    this._dragVel = { x: 0, z: 0 };
     if (!this._tryMagneticSnap(entry)) {
       entry.mesh.position.y = entry.spec.start[1];
       this._tintPiece(entry, this.selected === entry, false);
@@ -874,6 +900,21 @@ export class DragonScene3D {
       return;
     }
     this._rafId = requestAnimationFrame(() => this._animate());
+
+    const nowMs = performance.now();
+    const dt = Math.min(0.05, Math.max(0.001, (nowMs - this._lastAnimMs) / 1000));
+    this._lastAnimMs = nowMs;
+
+    if (this.held && this._dragTargetPos && this.controlSource !== "mouse") {
+      const sx = smoothDamp1D(this.held.mesh.position.x, this._dragTargetPos.x, this._dragVel.x, 0.045, dt);
+      const sz = smoothDamp1D(this.held.mesh.position.z, this._dragTargetPos.z, this._dragVel.z, 0.045, dt);
+      this.held.mesh.position.set(sx.value, this._dragTargetPos.y, sz.value);
+      this._dragVel.x = sx.velocity;
+      this._dragVel.z = sz.velocity;
+      if (this._tryMagneticSnap(this.held)) {
+        this._dragTargetPos = null;
+      }
+    }
 
     if (this._waterMesh && this._waterBaseZ) {
       const t = performance.now() * 0.0014;

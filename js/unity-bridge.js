@@ -72,7 +72,7 @@ export class UnityHostBridge {
     if (!this.instance || !this.ready) return;
     if (
       this._lastSentPtr &&
-      Math.hypot(x - this._lastSentPtr[0], y - this._lastSentPtr[1]) < 0.0015
+      Math.hypot(x - this._lastSentPtr[0], y - this._lastSentPtr[1]) < 0.0002
     ) {
       return;
     }

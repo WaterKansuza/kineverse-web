@@ -35,7 +35,6 @@ export class WasmHandPipeline {
     }
     /**
      * Process 21 MediaPipe landmarks flattened as [x0, y0, z0, ..., x20, y20, z20].
-     * Returns a JSON string with gesture, raw, confidence, state, pointer [x, y], and events.
      * @param {Float32Array | number[]} flat_xyz
      * @param {number} aspect
      * @param {string} hand
@@ -117,6 +116,12 @@ export class WasmHandPipeline {
     }
     reset() {
         wasm.wasmhandpipeline_reset(this.__wbg_ptr);
+    }
+    /**
+     * @param {number} s
+     */
+    set_sensitivity(s) {
+        wasm.wasmhandpipeline_set_sensitivity(this.__wbg_ptr, s);
     }
 }
 if (Symbol.dispose) WasmHandPipeline.prototype[Symbol.dispose] = WasmHandPipeline.prototype.free;

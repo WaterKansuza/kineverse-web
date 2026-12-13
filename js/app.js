@@ -6,6 +6,7 @@ import { bindFullscreen } from "./fullscreen.js";
 import { createGestureCore } from "./gesture-core.js";
 import { CameraHandController } from "./camera-hand.js";
 import { readStoredCameraSensitivity, writeStoredCameraSensitivity } from "./camera-mapping.js";
+import { SpringCursor2D } from "./motion-smoother.js";
 import { GloveController } from "./glove-serial.js";
 import { DragonScene3D } from "./scene-dragon.js";
 import { UnityHostBridge } from "./unity-bridge.js";
@@ -148,16 +149,66 @@ function updateStageUi(st) {
   }
 }
 
-function updateHandCursor(controller, sceneHost, pointer, isGrab) {
+const cursorSpring = new SpringCursor2D({ smoothTime: 0.042 });
+let cursorRafId = 0;
+let cursorIsGrab = false;
+
+function renderHandCursorAt(nx, ny, isGrab) {
+  const cursor = $("hand-cursor");
+  const host = cursor.parentElement;
+  const w = host?.clientWidth || window.innerWidth;
+  const h = host?.clientHeight || window.innerHeight;
+  const px = nx * w;
+  const py = ny * h;
+  const scale = isGrab ? 0.84 : 1;
+  cursor.style.display = "block";
+  cursor.style.transform = `translate3d(${px.toFixed(2)}px, ${py.toFixed(2)}px, 0) translate(-50%, -50%) scale(${scale})`;
+  cursor.classList.toggle("grab", Boolean(isGrab));
+}
+
+function stopCursorSpringLoop() {
+  if (cursorRafId) {
+    cancelAnimationFrame(cursorRafId);
+    cursorRafId = 0;
+  }
+}
+
+function startCursorSpringLoop() {
+  if (cursorRafId) return;
+  const tick = (nowMs) => {
+    const pos = cursorSpring.step(nowMs / 1000);
+    if (!pos) {
+      cursorRafId = 0;
+      return;
+    }
+    renderHandCursorAt(pos[0], pos[1], cursorIsGrab);
+    cursorRafId = requestAnimationFrame(tick);
+  };
+  cursorRafId = requestAnimationFrame(tick);
+}
+
+function updateHandCursor(controller, sceneHost, pointer, isGrab, velocity = null) {
   const cursor = $("hand-cursor");
   if (!pointer || controller.source === "mouse" || sceneHost.capabilities.partsTray) {
+    cursorSpring.reset();
+    stopCursorSpringLoop();
     cursor.style.display = "none";
     return;
   }
-  cursor.style.display = "block";
-  cursor.style.left = `${pointer[0] * 100}%`;
-  cursor.style.top = `${pointer[1] * 100}%`;
-  cursor.classList.toggle("grab", Boolean(isGrab));
+  cursorIsGrab = Boolean(isGrab);
+  if (controller.source === "camera") {
+    cursorSpring.setTarget(
+      pointer[0],
+      pointer[1],
+      velocity?.[0] || 0,
+      velocity?.[1] || 0,
+      performance.now() / 1000
+    );
+    startCursorSpringLoop();
+    return;
+  }
+  stopCursorSpringLoop();
+  renderHandCursorAt(pointer[0], pointer[1], cursorIsGrab);
 }
 
 function bindPartsTray(controller) {
@@ -603,7 +654,7 @@ async function init() {
         res.gesture === "TWO_HAND_ZOOM" ||
         res.gesture === "TWO_HAND_ROTATE" ||
         res.gesture === "TWO_HAND_PINCH";
-      updateHandCursor(controller, sceneHost, res.pointer, isGrabVisual);
+      updateHandCursor(controller, sceneHost, res.pointer, isGrabVisual, res.velocity);
       controller.handleCameraResult(res, {
         onTrayConsumed: (tray) => {
           updatePartsDwell(sceneHost, null);
