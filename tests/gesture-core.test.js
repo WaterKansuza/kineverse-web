@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { OneEuro3D, JsFallbackPipeline, createGestureCore } from "../js/gesture-core.js";
+import { initSync, WasmHandPipeline } from "../pkg/kineverse_core.js";
+
+const wasmBytes = fs.readFileSync(new URL("../pkg/kineverse_core_bg.wasm", import.meta.url));
+initSync({ module: wasmBytes });
 
 function makeSyntheticLandmarks(cx, cy, pose) {
   const lm = Array.from({ length: 21 }, () => [cx, cy, 0]);
@@ -92,4 +97,141 @@ test("createGestureCore falls back cleanly when WASM fails to load", async () =>
   const res = core.process(makeSyntheticLandmarks(0.5, 0.5, "OPEN_PALM"), 4 / 3, "right", 0.95, 0.1);
   assert.equal(res.backend, "js-fallback");
   assert.ok(Array.isArray(res.pointer));
+});
+
+function makeAnatomicalLandmarks(cx, cy, pose) {
+  const flat = new Float32Array(63);
+  const set = (i, x, y, z = 0) => {
+    flat[i * 3] = x;
+    flat[i * 3 + 1] = y;
+    flat[i * 3 + 2] = z;
+  };
+  set(0, cx, cy + 0.22);
+  set(1, cx - 0.04, cy + 0.14);
+  set(2, cx - 0.07, cy + 0.06);
+  set(3, cx - 0.11, cy + 0.01);
+  set(5, cx - 0.08, cy - 0.04);
+  set(9, cx, cy - 0.06);
+  set(13, cx + 0.07, cy - 0.03);
+  set(17, cx + 0.13, cy + 0.02);
+
+  const ext = {
+    OPEN_PALM: [1, 1, 1, 1],
+    FIST: [0, 0, 0, 0],
+    PINCH: [0.6, 1, 1, 1],
+    CURLED: [0, 0, 0, 0],
+  }[pose];
+  const mcps = [5, 9, 13, 17];
+  const tips = [8, 12, 16, 20];
+  tips.forEach((t, i) => {
+    const mx = flat[mcps[i] * 3];
+    const my = flat[mcps[i] * 3 + 1];
+    if (pose === "CURLED") {
+      set(t - 2, mx, my - 0.14, 0);
+      set(t - 1, mx, my - 0.09, -0.06);
+      set(t, mx, my - 0.04, -0.09);
+    } else if (ext[i] > 0.5) {
+      set(t - 2, mx, my - 0.09);
+      set(t - 1, mx, my - 0.17);
+      set(t, mx, my - 0.24);
+    } else {
+      set(t - 2, mx, my - 0.04, -0.02);
+      set(t - 1, mx, my + 0.02, -0.05);
+      set(t, mx, my + 0.06, -0.04);
+    }
+  });
+  if (pose === "PINCH") {
+    set(3, cx - 0.06, cy - 0.12);
+    set(4, cx - 0.04, cy - 0.21);
+    set(6, cx - 0.06, cy - 0.11);
+    set(7, cx - 0.045, cy - 0.165);
+    set(8, cx - 0.035, cy - 0.205);
+  } else if (pose === "FIST") {
+    set(4, cx - 0.03, cy - 0.03, -0.02);
+  } else {
+    set(4, cx - 0.17, cy - 0.02);
+  }
+  return flat;
+}
+
+test("3D joint alignment rejects curled fingers from OPEN_PALM in both WASM and JS fallback", () => {
+  const curled = makeAnatomicalLandmarks(0.5, 0.52, "CURLED");
+  const wasm = new WasmHandPipeline();
+  const js = new JsFallbackPipeline();
+
+  const wRes = JSON.parse(wasm.process_landmarks(curled, 4 / 3, "right", 0.98, 0.05));
+  const jRes = js.process(curled, 4 / 3, "right", 0.98, 0.05);
+  assert.notEqual(wRes.raw, "OPEN_PALM");
+  assert.notEqual(jRes.raw, "OPEN_PALM");
+});
+
+test("FIST->PINCH 340ms grace period blocks accidental GRAB in both WASM and JS fallback", () => {
+  const fist = makeAnatomicalLandmarks(0.5, 0.52, "FIST");
+  const pinch = makeAnatomicalLandmarks(0.5, 0.52, "PINCH");
+
+  for (const [name, create, step] of [
+    ["rust-wasm", () => new WasmHandPipeline(), (p, lm, t) => JSON.parse(p.process_landmarks(lm, 4 / 3, "right", 0.98, t))],
+    ["js-fallback", () => new JsFallbackPipeline(), (p, lm, t) => p.process(lm, 4 / 3, "right", 0.98, t)],
+  ]) {
+    const p = create();
+    for (let i = 0; i < 6; i++) step(p, fist, i * 0.033);
+    for (let i = 6; i < 12; i++) {
+      const res = step(p, pinch, i * 0.033);
+      assert.equal(res.events.some((e) => e.action === "GRAB"), false, `${name} should block early GRAB`);
+    }
+    let grabbedAfter = false;
+    for (let i = 0; i < 6; i++) {
+      const res = step(p, pinch, 0.65 + i * 0.033);
+      if (res.events.some((e) => e.action === "GRAB")) grabbedAfter = true;
+    }
+    assert.equal(grabbedAfter, true, `${name} should allow GRAB after grace period`);
+  }
+});
+
+test("Two-hand axis lock separates TWO_HAND_ZOOM and TWO_HAND_ROTATE in both WASM and JS fallback", () => {
+  for (const [name, create, stepTwo] of [
+    [
+      "rust-wasm",
+      () => new WasmHandPipeline(),
+      (p, h1, h2, t) => JSON.parse(p.process_two_hands(h1, "right", 0.98, h2, "left", 0.98, 4 / 3, t)),
+    ],
+    [
+      "js-fallback",
+      () => new JsFallbackPipeline(),
+      (p, h1, h2, t) => p.processTwoHands(h1, "right", 0.98, h2, "left", 0.98, 4 / 3, t),
+    ],
+  ]) {
+    const p = create();
+    let lastZoom;
+    for (let i = 0; i < 14; i++) {
+      const sp = 0.1 + i * 0.02;
+      lastZoom = stepTwo(
+        p,
+        makeAnatomicalLandmarks(0.5 + sp, 0.52, "PINCH"),
+        makeAnatomicalLandmarks(0.5 - sp, 0.52, "PINCH"),
+        i * 0.033
+      );
+    }
+    assert.equal(lastZoom.gesture, "TWO_HAND_ZOOM", `${name} zoom gesture`);
+    assert.equal(lastZoom.axis_lock, "ZOOM", `${name} zoom axis lock`);
+    assert.equal(lastZoom.events.some((e) => e.action === "SCALE" && e.delta > 0), true, `${name} SCALE event`);
+    assert.equal(lastZoom.events.some((e) => e.action === "ROTATE"), false, `${name} suppress ROTATE`);
+
+    p.reset();
+    let lastRot;
+    for (let i = 0; i < 14; i++) {
+      const a = i * 0.08;
+      const r = 0.2;
+      lastRot = stepTwo(
+        p,
+        makeAnatomicalLandmarks(0.5 + r * Math.cos(a), 0.5 + r * Math.sin(a), "PINCH"),
+        makeAnatomicalLandmarks(0.5 - r * Math.cos(a), 0.5 - r * Math.sin(a), "PINCH"),
+        i * 0.033
+      );
+    }
+    assert.equal(lastRot.gesture, "TWO_HAND_ROTATE", `${name} rotate gesture`);
+    assert.equal(lastRot.axis_lock, "ROTATE", `${name} rotate axis lock`);
+    assert.equal(lastRot.events.some((e) => e.action === "ROTATE" && Math.abs(e.delta) > 0), true, `${name} ROTATE event`);
+    assert.equal(lastRot.events.some((e) => e.action === "SCALE"), false, `${name} suppress SCALE`);
+  }
 });

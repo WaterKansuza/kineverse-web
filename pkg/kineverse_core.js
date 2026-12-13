@@ -69,6 +69,52 @@ export class WasmHandPipeline {
             wasm.__wbindgen_free(deferred6_0, deferred6_1, 1);
         }
     }
+    /**
+     * Process 2 hands (each 21*3 floats). When both hands are pinching, runs the
+     * dominant-intent axis-locked Zoom/Rotate coordinator; otherwise drives hand 1.
+     * @param {Float32Array | number[]} flat_h1
+     * @param {string} hand1
+     * @param {number} score1
+     * @param {Float32Array | number[]} flat_h2
+     * @param {string} _hand2
+     * @param {number} score2
+     * @param {number} aspect
+     * @param {number} t_sec
+     * @returns {string}
+     */
+    process_two_hands(flat_h1, hand1, score1, flat_h2, _hand2, score2, aspect, t_sec) {
+        let deferred9_0;
+        let deferred9_1;
+        try {
+            const val5 = +score1;
+            const val6 = +score2;
+            const val7 = +aspect;
+            const val8 = +t_sec;
+            let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+            try {
+                ptr0 = passArrayF32ToWasm0(flat_h1, wasm.__wbindgen_malloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(hand1, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+                ptr2 = passArrayF32ToWasm0(flat_h2, wasm.__wbindgen_malloc);
+                len2 = WASM_VECTOR_LEN;
+                ptr3 = passStringToWasm0(_hand2, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len3 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+                if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+                throw e;
+            }
+            const ret = wasm.wasmhandpipeline_process_two_hands(this.__wbg_ptr, ptr0, len0, ptr1, len1, val5, ptr2, len2, ptr3, len3, val6, val7, val8);
+            deferred9_0 = ret[0];
+            deferred9_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred9_0, deferred9_1, 1);
+        }
+    }
     reset() {
         wasm.wasmhandpipeline_reset(this.__wbg_ptr);
     }

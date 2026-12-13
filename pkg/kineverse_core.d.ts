@@ -11,6 +11,11 @@ export class WasmHandPipeline {
      * Returns a JSON string with gesture, raw, confidence, state, pointer [x, y], and events.
      */
     process_landmarks(flat_xyz: Float32Array | number[], aspect: number, hand: string, hscore: number, t_sec: number): string;
+    /**
+     * Process 2 hands (each 21*3 floats). When both hands are pinching, runs the
+     * dominant-intent axis-locked Zoom/Rotate coordinator; otherwise drives hand 1.
+     */
+    process_two_hands(flat_h1: Float32Array | number[], hand1: string, score1: number, flat_h2: Float32Array | number[], _hand2: string, score2: number, aspect: number, t_sec: number): string;
     reset(): void;
 }
 
@@ -30,6 +35,7 @@ export interface InitOutput {
     readonly wasmhandpipeline_new: () => number;
     readonly wasmhandpipeline_on_hand_lost: (a: number, b: number) => [number, number];
     readonly wasmhandpipeline_process_landmarks: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
+    readonly wasmhandpipeline_process_two_hands: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number];
     readonly wasmhandpipeline_reset: (a: number) => void;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

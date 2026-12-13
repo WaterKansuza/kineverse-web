@@ -662,6 +662,37 @@ export class DragonScene3D {
       } else if (this.held) {
         this._moveEntryToNorm(this.held, this.pointerNorm.x, this.pointerNorm.y);
       }
+    } else if (act === "SCALE") {
+      const target = this.held || this.selected;
+      const delta = Number(ev.delta || 0);
+      if (target && !target.snapped) {
+        const factor = ev.scale_factor ? Number(ev.scale_factor) : 1 + delta * 0.16;
+        const next = THREE.MathUtils.clamp(target.mesh.scale.x * factor, 0.5, 2.0);
+        target.mesh.scale.setScalar(next);
+      } else if (delta !== 0) {
+        const dir = new THREE.Vector3().subVectors(this.camera.position, this.controls.target);
+        const dist = THREE.MathUtils.clamp(
+          dir.length() * (1 - delta * 0.12),
+          this.controls.minDistance,
+          this.controls.maxDistance
+        );
+        dir.setLength(dist);
+        this.camera.position.copy(this.controls.target).add(dir);
+        this.controls.update();
+      }
+    } else if (act === "ROTATE") {
+      const target = this.held || this.selected;
+      const deg = Number(ev.delta ?? ev.dx ?? 0);
+      const rad = THREE.MathUtils.degToRad(deg);
+      if (target && !target.snapped) {
+        target.mesh.rotation.y += rad * 1.35;
+        if (ev.dy) target.mesh.rotation.x += Number(ev.dy) * 0.015;
+      } else if (Math.abs(rad) > 1e-4) {
+        const offset = new THREE.Vector3().subVectors(this.camera.position, this.controls.target);
+        offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), rad * 0.9);
+        this.camera.position.copy(this.controls.target).add(offset);
+        this.controls.update();
+      }
     } else if (act === "RELEASE") {
       this._releaseHeld();
     } else if (act === "SWITCH_MODE") {

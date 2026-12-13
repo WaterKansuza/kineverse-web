@@ -46,7 +46,7 @@ const GUIDES = Object.freeze({
   mouse:
     "<strong>Chuột:</strong> Click chọn · Giữ kéo để di chuyển · Shift+Kéo xoay · Cuộn nâng/hạ · Phím M đổi công cụ · R đặt lại.",
   camera:
-    "<strong>Camera AI:</strong> Xòe tay = kích hoạt · Chỉ trỏ = chọn · Chụm cái+trỏ = nhấc & kéo · 2 ngón = đổi Move/Rotate/Scale · Nắm tay = hủy.",
+    "<strong>Camera AI:</strong> Xòe tay = kích hoạt · Chỉ trỏ = chọn · Chụm 1 tay = nhấc & kéo · Chụm 2 tay = Zoom / Xoay vô lăng (khóa trục) · 2 ngón = đổi Move/Rotate/Scale · Nắm tay = hủy.",
   glove:
     "<strong>Găng tay ESP32:</strong> Kết nối USB Serial 115200 hoặc dùng giả lập / thanh trượt 5 ngón để thử chọn, nhấc & xoay chi tiết.",
 });
@@ -589,11 +589,18 @@ async function init() {
     gestureCore,
     onStatus: (txt) => ($("cam-status").textContent = txt),
     onResult: (res) => {
-      $("cam-gesture").textContent = `${res.gesture} (${Math.round((res.confidence || 0) * 100)}%)`;
+      const lockSuffix =
+        res.two_hand && res.axis_lock && res.axis_lock !== "NONE" ? ` · ${res.axis_lock}` : "";
+      $("cam-gesture").textContent = `${res.gesture} (${Math.round((res.confidence || 0) * 100)}%)${lockSuffix}`;
       if (typeof res.elapsedUs === "number") {
         $("cam-us").textContent = `${res.elapsedUs.toFixed(1)} µs`;
       }
-      updateHandCursor(controller, sceneHost, res.pointer, res.gesture === "PINCH");
+      const isGrabVisual =
+        res.gesture === "PINCH" ||
+        res.gesture === "TWO_HAND_ZOOM" ||
+        res.gesture === "TWO_HAND_ROTATE" ||
+        res.gesture === "TWO_HAND_PINCH";
+      updateHandCursor(controller, sceneHost, res.pointer, isGrabVisual);
       controller.handleCameraResult(res, {
         onTrayConsumed: (tray) => {
           updatePartsDwell(sceneHost, null);
