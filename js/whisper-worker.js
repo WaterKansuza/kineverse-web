@@ -57,7 +57,7 @@ async function getTransformers() {
   return transformersPromise;
 }
 
-async function ensurePipeline(rawLang, { forceWasm = false } = {}) {
+async function ensurePipeline(rawLang, { forceWasm = false, allowWebGpu = false } = {}) {
   const lang = normLang(rawLang);
   if (!forceWasm && pipelines.has(lang)) return pipelines.get(lang);
   if (forceWasm) pipelines.delete(lang);
@@ -65,7 +65,7 @@ async function ensurePipeline(rawLang, { forceWasm = false } = {}) {
   const loadPromise = (async () => {
     const { pipeline } = await getTransformers();
     const candidates = MODEL_CANDIDATES[lang];
-    const tryWebGpu = !forceWasm && (await hasWebGpu());
+    const tryWebGpu = allowWebGpu && !forceWasm && (await hasWebGpu());
     const fileProgress = new Map();
     const onProgress = (info) => {
       if (!info) return;
@@ -123,7 +123,7 @@ async function runInference(entry, audio) {
   if (englishOnly) {
     // English-only .en Whisper models throw if language/task options are passed.
     try {
-      return await transcriber(audio, { max_new_tokens: 32 });
+      return await transcriber(audio, { max_new_tokens: 32, return_timestamps: false });
     } catch {
       return await transcriber(audio);
     }
@@ -133,6 +133,7 @@ async function runInference(entry, audio) {
       language: "vietnamese",
       task: "transcribe",
       max_new_tokens: 32,
+      return_timestamps: false,
     });
   } catch {
     try {
@@ -152,7 +153,7 @@ self.onmessage = async (event) => {
 
   if (msg.type === "init") {
     try {
-      await ensurePipeline(lang);
+      await ensurePipeline(lang, { allowWebGpu: Boolean(msg.allowWebGpu) });
     } catch (err) {
       self.postMessage({ type: "init_error", lang, message: err?.message || String(err) });
     }
@@ -161,7 +162,7 @@ self.onmessage = async (event) => {
 
   if (msg.type === "transcribe") {
     try {
-      let entry = await ensurePipeline(lang);
+      let entry = await ensurePipeline(lang, { allowWebGpu: Boolean(msg.allowWebGpu) });
       let result;
       try {
         result = await runInference(entry, msg.audio);

@@ -245,17 +245,17 @@ function findPartFuzzy(s, { multiWordOnly = false } = {}) {
   return best ? { index: best.index, alias: best.alias, matchedSpan: best.matchedSpan } : null;
 }
 
-function findPart(s) {
+function findPart(s, { exactOnly = false } = {}) {
   const exact = findPartExact(s);
   if (exact) {
     // If only an umbrella word ("dragon" / "con rong") matched, prefer a 2+ word fuzzy part ("dragon hat" -> head, "dragon tale" -> tail).
-    if (exact.alias === "dragon" || exact.alias === "con rong") {
+    if (!exactOnly && (exact.alias === "dragon" || exact.alias === "con rong")) {
       const fuzzy = findPartFuzzy(s, { multiWordOnly: true });
       if (fuzzy) return fuzzy;
     }
     return exact;
   }
-  if (findMissing(s)) return null;
+  if (exactOnly || findMissing(s)) return null;
   return findPartFuzzy(s);
 }
 
@@ -285,8 +285,10 @@ function splitClauses(s) {
 }
 
 function parseClause(raw, ctx) {
+  const exactOnly = Boolean(ctx?.exactOnly);
+  const fuzzyToken = exactOnly ? () => false : hasFuzzyToken;
   const missingExact = findMissing(raw);
-  const found = findPart(raw);
+  const found = findPart(raw, { exactOnly });
   const missing = found ? null : missingExact;
   // Remove the matched part name before reading directions ("duoi rong" contains "duoi" = down).
   const stripTarget = found ? (found.matchedSpan || found.alias) : null;
@@ -307,7 +309,7 @@ function parseClause(raw, ctx) {
     "thu nho", "nho lai", "nho di", "nho hon", "nho xuong", "giam kich thuoc", "zoom out", "zooming out",
     "lam nho", "thu lai", "tu nho",
     "scale down", "shrink", "make smaller", "make it smaller", "smaller", "decrease size", "reduce size", "size down", "minimize",
-  ]) || hasFuzzyToken(s, ["smaller", "shrink", "minimize"]);
+  ]) || fuzzyToken(s, ["smaller", "shrink", "minimize"]);
 
   const up = !down && (
     has(s, [
@@ -315,7 +317,7 @@ function parseClause(raw, ctx) {
       "tang kich thuoc", "zoom in", "zooming in", "zooming", "zoomed in", "phong dai", "keo to", "lam to", "lam lon",
       "scale up", "scale ap", "enlarge", "make bigger", "make it bigger", "make larger", "make it larger",
       "bigger", "larger", "grow", "increase size", "expand", "scale larger", "size up",
-    ]) || hasFuzzyToken(s, ["enlarge", "bigger", "larger"])
+    ]) || fuzzyToken(s, ["enlarge", "bigger", "larger"])
   );
 
   if (up || down) {
@@ -334,7 +336,7 @@ function parseClause(raw, ctx) {
   const isRotate = has(s, [
     "xoay", "quay", "lat", "vong quanh", "xoay tron", "quay tron",
     "rotate", "turn", "spin", "twist", "revolve",
-  ]) || hasFuzzyToken(s, ["rotate"]) || (has(s, ["xay"]) && (numberIn(s) != null || has(s, ["trai", "phai", "vong", "do", "chieu"])));
+  ]) || fuzzyToken(s, ["rotate"]) || (has(s, ["xay"]) && (numberIn(s) != null || has(s, ["trai", "phai", "vong", "do", "chieu"])));
 
   if (isRotate) {
     let amount = 90;
@@ -347,14 +349,14 @@ function parseClause(raw, ctx) {
     const ccw = has(s, [
       "trai", "nguoc", "nguoc chieu", "sang trai", "ve trai", "nguoc kim dong ho",
       "left", "counterclockwise", "counter clockwise", "anti clockwise", "anticlockwise", "ccw",
-    ]) || hasFuzzyToken(s, ["counterclockwise", "anticlockwise"]);
+    ]) || fuzzyToken(s, ["counterclockwise", "anticlockwise"]);
     return { ...base, type: "rotate", direction: ccw ? "ccw" : "cw", amount: Math.max(15, Math.min(1440, amount)) };
   }
 
   const moveVerb = has(s, [
     "di chuyen", "dich", "dich chuyen", "keo", "dua", "chay", "di", "tien", "lui", "chuyen", "day",
     "move", "shift", "slide", "push", "pull", "bring", "drag", "translate", "go",
-  ]) || hasFuzzyToken(s, ["translate"]);
+  ]) || fuzzyToken(s, ["translate"]);
   const dirWord = has(s, [
     "trai", "phai", "len", "xuong", "tren", "duoi", "truoc", "sau", "tien", "lui", "gan", "xa",
     "left", "right", "up", "down", "higher", "lower", "raise", "lift", "closer", "nearer", "farther", "further", "away", "towards", "forward", "backandforth",
@@ -376,7 +378,7 @@ function parseClause(raw, ctx) {
 
   if (has(s, ["dat", "them", "lay", "dua ra", "dua vao", "cho vao", "bo vao", "dat vao", "lap", "place", "add", "put", "spawn", "insert", "create", "bring out", "drop"]) && found)
     return { ...base, type: "place" };
-  if (has(s, ["bo chon", "huy chon", "khong chon", "deselect", "unselect", "clear selection", "cancel selection", "select none", "drop selection"]) || hasFuzzyToken(s, ["deselect", "unselect"]))
+  if (has(s, ["bo chon", "huy chon", "khong chon", "deselect", "unselect", "clear selection", "cancel selection", "select none", "drop selection"]) || fuzzyToken(s, ["deselect", "unselect"]))
     return { ...base, type: "deselect" };
   if (has(s, ["chon", "lay", "cam", "select", "pick", "choose", "grab", "focus"]) && found)
     return { ...base, type: "select" };
@@ -476,4 +478,177 @@ export function describe(actions, lang = "vi") {
   return parts.length === 1
     ? parts[0] + "."
     : parts.slice(0, -1).join(", ") + ", sau đó " + parts.at(-1).charAt(0).toLowerCase() + parts.at(-1).slice(1) + ".";
+}
+
+const DOMAIN_TOKENS = (() => {
+  const set = new Set([
+    ...PRONOUNS.flatMap((p) => p.split(" ")),
+    "phong", "to", "lon", "thu", "nho", "lai", "di", "len", "ra", "hon", "xuong", "giam", "tang",
+    "kich", "thuoc", "ban", "dau", "goc", "co", "tra", "ve", "mac", "dinh", "gap", "doi", "hai", "ba",
+    "chut", "ti", "xiu", "nhe", "nua", "phan", "tram", "percent", "scale", "up", "down", "zoom", "in",
+    "out", "shrink", "make", "it", "bigger", "smaller", "larger", "decrease", "reduce", "size",
+    "minimize", "enlarge", "grow", "increase", "expand", "reset", "original", "default", "normal",
+    "restore", "initial", "double", "twice", "triple", "times", "little", "bit", "slightly", "tiny",
+    "half", "xoay", "quay", "lat", "vong", "quanh", "tron", "chieu", "kim", "dong", "ho", "nguoc",
+    "sang", "trai", "phai", "do", "rotate", "turn", "spin", "twist", "revolve", "cw", "ccw",
+    "clockwise", "counterclockwise", "counter", "anti", "anticlockwise", "left", "right", "degree",
+    "degrees", "full", "circle", "whole", "quarter", "chuyen", "dich", "keo", "dua", "chay", "tien",
+    "lui", "day", "truoc", "sau", "gan", "xa", "toi", "qua", "nhieu", "het", "move", "shift", "slide",
+    "push", "pull", "bring", "drag", "translate", "go", "higher", "lower", "raise", "lift", "closer",
+    "nearer", "farther", "further", "away", "towards", "forward", "back", "and", "forth", "much", "a",
+    "lot", "dat", "them", "lay", "cho", "bo", "vao", "san", "giua", "lap", "cam", "huy", "khong",
+    "place", "add", "put", "spawn", "insert", "create", "drop", "select", "pick", "choose", "grab",
+    "focus", "deselect", "unselect", "clear", "selection", "cancel", "none", "nhin", "tu", "tren",
+    "goc", "che", "can", "khung", "mo", "khay", "danh", "sach", "parts", "top", "view", "bird",
+    "birds", "eye", "overhead", "look", "from", "above", "map", "frame", "all", "fit", "screen",
+    "center", "overview", "camera", "show", "open", "close", "toggle", "tray", "list", "hide",
+    "then", "after", "or", "roi", "va", "tiep", "theo", "xong", "hay", "lam", "on", "please", "the",
+    "by", "with", "into", "chiec", "thanh", "vien", "cua", "toan", "canh",
+    ...Object.keys(VI_NUM_WORDS), ...Object.keys(EN_NUM_UNITS), ...Object.keys(EN_NUM_TENS),
+    "tram", "muoi", "lam", "hundred", "thousand",
+  ]);
+  for (const p of PARTS) {
+    for (const a of p.aliases) {
+      for (const t of normalize(a).split(" ")) if (t) set.add(t);
+    }
+  }
+  for (const g of GENERIC) {
+    for (const t of normalize(g.alias).split(" ")) if (t) set.add(t);
+  }
+  return set;
+})();
+
+/**
+ * Returns true if `heardText` is likely a self-echo of recently spoken TTS `spokenText` (token overlap > 0.6).
+ * @param {string} heardText
+ * @param {string} spokenText
+ * @returns {boolean}
+ */
+export function isTextEcho(heardText, spokenText) {
+  const hNorm = normalize(heardText);
+  const sNorm = normalize(spokenText);
+  if (!hNorm || !sNorm) return false;
+  if (hNorm === sNorm) return true;
+  const hTokens = hNorm.split(" ").filter(Boolean);
+  const sTokens = sNorm.split(" ").filter(Boolean);
+  if (!hTokens.length || !sTokens.length) return false;
+  const sSet = new Set(sTokens);
+  let inter = 0;
+  const seen = new Set();
+  for (const tok of hTokens) {
+    if (!seen.has(tok) && sSet.has(tok)) {
+      inter += 1;
+      seen.add(tok);
+    }
+  }
+  if (hTokens.length >= 2 && inter / hTokens.length > 0.6 && inter / sTokens.length >= 0.5) {
+    return true;
+  }
+  return inter / Math.max(hTokens.length, sTokens.length) > 0.6;
+}
+
+function extractNumbersKey(text) {
+  const norm = normalize(text);
+  if (!norm) return "";
+  const nums = norm.match(/\d+(?:\.\d+)?/g) || [];
+  const wordNum = numberIn(norm);
+  if (!nums.length && wordNum != null) return String(wordNum);
+  return nums.join(",");
+}
+
+/**
+ * Selects the best N-best alternative using strict rank penalty & exact-parse rescue.
+ * Hypothesis rank > 0 is accepted ONLY if rank 0 lacks an exact parse, alt k parses with exactOnly=true,
+ * and alt k does not contradict numeric values in rank 0.
+ * @param {Array<{ transcript?: string, confidence?: number } | string>} alternatives
+ * @param {{ replyLang?: "en" | "vi", continuous?: boolean }} [opts]
+ */
+export function selectBestAlternative(alternatives, { replyLang = "vi", continuous = false } = {}) {
+  const cap = continuous ? 2 : 3;
+  const rawList = Array.isArray(alternatives) ? alternatives : [];
+  const cleaned = [];
+  for (let i = 0; i < Math.min(rawList.length, cap); i++) {
+    const item = rawList[i];
+    const transcript = String(typeof item === "string" ? item : item?.transcript || "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (transcript) cleaned.push({ transcript, rank: i });
+  }
+  if (!cleaned.length) {
+    return { transcript: "", plan: null, rank: 0, exact: false, score: -Infinity };
+  }
+
+  const first = cleaned[0];
+  const exact0 = parseCommand(first.transcript, { replyLang, exactOnly: true });
+  if (exact0) {
+    return { transcript: first.transcript, plan: exact0, rank: 0, exact: true, score: 1.0 };
+  }
+
+  const firstNums = extractNumbersKey(first.transcript);
+  const firstHasDigits = /\d/.test(first.transcript);
+  for (let i = 1; i < cleaned.length; i++) {
+    const alt = cleaned[i];
+    const altNums = extractNumbersKey(alt.transcript);
+    if ((firstNums && altNums && altNums !== firstNums) || (firstHasDigits && altNums !== firstNums)) {
+      continue;
+    }
+    const altPlan = parseCommand(alt.transcript, { replyLang, exactOnly: true });
+    if (altPlan) {
+      return {
+        transcript: alt.transcript,
+        plan: altPlan,
+        rank: alt.rank,
+        exact: true,
+        score: Number((1.0 - 0.15 * alt.rank).toFixed(2)),
+      };
+    }
+  }
+
+  const fuzzy0 = parseCommand(first.transcript, { replyLang, exactOnly: false });
+  return {
+    transcript: first.transcript,
+    plan: fuzzy0,
+    rank: 0,
+    exact: false,
+    score: fuzzy0 ? 0.8 : 0,
+  };
+}
+
+/**
+ * Evaluates whether a parsed transcript in Always Listen mode passes utterance length,
+ * action validity, and domain-token coverage gates before executing on the scene.
+ * @param {string} text
+ * @param {{ actions?: any[] } | null} plan
+ * @param {{ inAttentionWindow?: boolean }} [opts]
+ */
+export function evaluateAlwaysListenGate(text, plan, { inAttentionWindow = false } = {}) {
+  const norm = normalize(text);
+  const tokens = norm ? norm.split(" ").filter(Boolean) : [];
+  if (!tokens.length || tokens.length > 12) {
+    return { ok: false, reason: "too_long", wordCount: tokens.length, coverage: 0 };
+  }
+  const realActions = (plan?.actions || []).filter((a) => a && a.type !== "none");
+  if (!realActions.length) {
+    return { ok: false, reason: "no_action", wordCount: tokens.length, coverage: 0 };
+  }
+  let matched = 0;
+  for (const tok of tokens) {
+    if (DOMAIN_TOKENS.has(tok) || /^\d+%?$/.test(tok)) matched += 1;
+  }
+  const coverage = matched / tokens.length;
+  const minCoverage = inAttentionWindow ? 0.55 : 0.78;
+  if (tokens.length >= 5 && coverage < minCoverage) {
+    return { ok: false, reason: "low_coverage", wordCount: tokens.length, coverage };
+  }
+  if (
+    !inAttentionWindow &&
+    realActions.length === 1 &&
+    realActions[0].type === "move" &&
+    realActions[0].defaulted &&
+    realActions[0].part == null &&
+    coverage < 0.85
+  ) {
+    return { ok: false, reason: "weak_move_chatter", wordCount: tokens.length, coverage };
+  }
+  return { ok: true, wordCount: tokens.length, coverage };
 }

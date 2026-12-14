@@ -42,9 +42,12 @@ kineverse-web/
 ├── package.json                # Khai báo ES module ("type": "module")
 ├── vercel.json                 # Cấu hình header Brotli (.br), Gzip (.gz), WASM MIME & cache CDN cho Vercel
 ├── .gitignore                  # Bỏ qua unity-build/*_DoNotShip/ và .vercel/
-├── README.md                   # Tài liệu kỹ thuật chi tiết này
+├── README.md                   # Tài liệu tổng quan dự án
 ├── GLOSSARY.md                 # Bảng thuật ngữ miền chuẩn hóa cho toàn repo
-├── docs/adr/                   # Architecture Decision Records (ADR-0001, ADR-0002)
+├── docs/                       # Tài liệu chuyên sâu & quyết định kiến trúc
+│   ├── architecture-and-technologies.md  # Chi tiết công nghệ, cơ chế & ví dụ cả 6 phân hệ
+│   ├── presentation-voice-control.md     # Slide & phản biện phân hệ Giọng nói
+│   └── adr/                    # Architecture Decision Records (ADR-0001, ADR-0002)
 │
 ├── api/                        # Vercel Serverless Functions (Node.js)
 │   ├── models.js               # GET /api/models — danh sách mô hình & 8 chi tiết lắp ghép
@@ -103,6 +106,8 @@ kineverse-web/
         ├── SpaceMotion-WebGL-temp.framework.js.br   # (~66.6 KB, nén Brotli)
         └── SpaceMotion-WebGL-temp.wasm.br           # (~6.37 MB, nén Brotli)
 ```
+
+> **Tài liệu kỹ thuật chuyên sâu (NCKH):** Xem phân tích chi tiết công nghệ, thuật toán, sơ đồ luồng và ví dụ từng bước cho cả 6 phân hệ tại [docs/architecture-and-technologies.md](docs/architecture-and-technologies.md).
 
 ---
 

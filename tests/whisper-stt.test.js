@@ -5,6 +5,8 @@ import {
   computeRms,
   normalizeUtterance,
   cleanWhisperTranscript,
+  computeCompressionRatio,
+  isLikelyHallucination,
   VoiceActivitySegmenter,
 } from "../js/whisper-stt.js";
 
@@ -119,4 +121,69 @@ test("normalizeUtterance boosts quiet speech cleanly while cleanWhisperTranscrip
   assert.equal(cleanWhisperTranscript("Thank you."), "");
   assert.equal(cleanWhisperTranscript("Thanks for watching!"), "");
   assert.equal(cleanWhisperTranscript("  Place dragon head.  "), "Place dragon head.");
+});
+
+test("resampleTo16k FIR Kaiser anti-aliasing attenuates 12kHz >40dB while preserving 1kHz passband", () => {
+  const sr = 48000;
+  const len = Math.round(0.2 * sr);
+  const highFreq = new Float32Array(len);
+  const lowFreq = new Float32Array(len);
+  for (let i = 0; i < len; i++) {
+    highFreq[i] = Math.sin((2 * Math.PI * 12000 * i) / sr);
+    lowFreq[i] = Math.sin((2 * Math.PI * 1000 * i) / sr);
+  }
+
+  const outHigh = resampleTo16k(highFreq, sr);
+  const inHighRms = computeRms(highFreq);
+  const outHighRms = computeRms(outHigh.subarray(32, outHigh.length - 32));
+  const attenDb = 20 * Math.log10(Math.max(1e-9, outHighRms) / inHighRms);
+  assert.ok(attenDb < -40, `Expected 12kHz attenuation < -40 dB, got ${attenDb.toFixed(1)} dB`);
+
+  const outLow = resampleTo16k(lowFreq, sr);
+  const inLowRms = computeRms(lowFreq);
+  const outLowRms = computeRms(outLow.subarray(32, outLow.length - 32));
+  assert.ok(outLowRms / inLowRms > 0.95, "1kHz passband amplitude should be preserved");
+});
+
+test("computeCompressionRatio and isLikelyHallucination reject repetitive loops, bursts, and low VAD ratio", () => {
+  const valid = "phóng to đầu rồng 25%";
+  assert.ok(computeCompressionRatio(valid) < 1.8);
+  assert.equal(isLikelyHallucination(valid, { durationMs: 1200, voicedRatio: 0.5 }), false);
+
+  const repeated = "cảm ơn các bạn đã xem cảm ơn các bạn đã xem cảm ơn các bạn đã xem cảm ơn các bạn đã xem";
+  assert.ok(computeCompressionRatio(repeated) > 2.4);
+  assert.equal(isLikelyHallucination(repeated, { durationMs: 3000, voicedRatio: 0.6 }), true);
+
+  assert.equal(isLikelyHallucination("ok ok ok ok ok ok ok", { durationMs: 2000, voicedRatio: 0.6 }), true);
+  assert.equal(
+    isLikelyHallucination("one two three four five six seven eight nine ten eleven twelve", { durationMs: 600, voicedRatio: 0.8 }),
+    true
+  );
+  assert.equal(isLikelyHallucination("place dragon head", { durationMs: 1500, voicedRatio: 0.08 }), true);
+});
+
+test("VoiceActivitySegmenter dynamicSilence adapts cutoff to utterance duration and records lastVoicedRatio", () => {
+  const vad = new VoiceActivitySegmenter({
+    thresholdRms: 0.02,
+    minSpeechMs: 250,
+    silenceEndMs: 550,
+    dynamicSilence: true,
+    shortSilenceEndMs: 380,
+    longSilenceEndMs: 750,
+    preRollMs: 100,
+    adaptive: false,
+  });
+
+  // Short 350ms command emits early after 400ms silence (< 550ms default)
+  assert.equal(vad.push(makeConstantChunk(350, 0.15)), null);
+  const shortOut = vad.push(makeConstantChunk(400, 0.001));
+  assert.ok(shortOut instanceof Float32Array);
+  assert.ok(vad.lastVoicedRatio > 0.3 && vad.lastVoicedRatio < 0.7);
+
+  // Long >=1500ms utterance tolerates 550ms mid-clause pause and waits for 750ms
+  assert.equal(vad.push(makeConstantChunk(1600, 0.15)), null);
+  assert.equal(vad.push(makeConstantChunk(550, 0.001)), null);
+  assert.equal(vad.speaking, true);
+  const longOut = vad.push(makeConstantChunk(250, 0.001));
+  assert.ok(longOut instanceof Float32Array);
 });

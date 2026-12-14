@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createVoiceSession, canEarlyCommitInterim, extractRemainingTail } from "../js/voice-control.js";
+import { isTextEcho, selectBestAlternative, evaluateAlwaysListenGate } from "../js/voice-nlu.js";
 import { ThreeSceneHost } from "../js/three-scene-host.js";
 import { SceneActionError } from "../js/unity-scene-host.js";
 
@@ -871,5 +872,217 @@ test("Always Listen Whisper executes multiple commands and recovers HUD from emp
   assert.equal(executed[1].type, "scale");
   assert.equal(stateLog.at(-1).state, "listening");
 
+  voice.stopListening();
+});
+
+test("Always Listen silently ignores non-command chatter without error TTS or error earcon", async () => {
+  const ui = makeUiStub();
+  const executed = [];
+  const spoken = [];
+  const earconCalls = [];
+  const stateLog = [];
+  const instances = [];
+
+  const voice = createVoiceSession({
+    sceneHost: {
+      async performVoiceAction(a) {
+        executed.push(a);
+      },
+    },
+    ui,
+    SpeechRecognitionCtor: createFakeSpeechRecognitionClass(instances),
+    earcon: {
+      playStart: () => earconCalls.push("start"),
+      playCommit: () => earconCalls.push("commit"),
+      playError: () => earconCalls.push("error"),
+    },
+    onVoiceState: (s) => stateLog.push(s),
+    speakFn: (t) => spoken.push(t),
+  });
+
+  voice.startListening(true);
+  // Random background sentence + low-coverage sentence containing stray verb ("di")
+  instances[0].onresult({
+    resultIndex: 0,
+    results: [{ isFinal: true, 0: { transcript: "hôm nay thời tiết ngoài trời đẹp quá" } }],
+  });
+  instances[0].onresult({
+    resultIndex: 1,
+    results: [
+      { isFinal: true, 0: { transcript: "hôm nay thời tiết ngoài trời đẹp quá" } },
+      { isFinal: true, 0: { transcript: "chiều nay mình đi cà phê với bạn rồi về sớm" } },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(executed.length, 0);
+  assert.equal(spoken.length, 0);
+  assert.ok(!earconCalls.includes("error"));
+  assert.equal(stateLog.at(-1).state, "listening");
+  voice.stopListening();
+
+  // Direct/push-to-talk still reports unrecognized commands normally
+  await voice.handle("hôm nay thời tiết ngoài trời đẹp quá");
+  assert.equal(spoken.length, 1);
+  assert.ok(earconCalls.includes("error"));
+
+  // Gate helper respects attention window vs strict gate
+  assert.equal(
+    evaluateAlwaysListenGate("hôm nay mọi người hãy phóng to đầu rồng", { actions: [{ type: "scale" }] }, { inAttentionWindow: false }).ok,
+    false
+  );
+  assert.equal(
+    evaluateAlwaysListenGate("phóng to đầu rồng", { actions: [{ type: "scale" }] }, { inAttentionWindow: false }).ok,
+    true
+  );
+});
+
+test("post-TTS holdoff and isTextEcho block self-TTS leakage without blocking new commands", async () => {
+  const ui = makeUiStub();
+  const executed = [];
+  const instances = [];
+  const now = Date.now();
+  const mockTts = {
+    isSpeaking: false,
+    lastEndedAt: now - 50,
+    lastSpokenText: "Phóng to đầu rồng 25%.",
+    async speak() { return true; },
+    stop() {},
+  };
+
+  assert.equal(isTextEcho("đầu rồng 25%", "Phóng to đầu rồng 25%."), true);
+  assert.equal(isTextEcho("xoay đầu rồng 90 độ", "Phóng to đầu rồng 25%."), false);
+
+  const voice = createVoiceSession({
+    sceneHost: {
+      async performVoiceAction(a) {
+        executed.push(a);
+      },
+    },
+    ui,
+    SpeechRecognitionCtor: createFakeSpeechRecognitionClass(instances),
+    tts: mockTts,
+    ttsHoldoffMs: 300,
+    defaultListenLang: "vi",
+    defaultReplyLang: "vi",
+  });
+
+  voice.startListening(true);
+  // 1. Inside 300ms holdoff window -> dropped even for valid command
+  instances[0].onresult({
+    resultIndex: 0,
+    results: [{ isFinal: true, 0: { transcript: "xoay đầu rồng 90 độ" } }],
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(executed.length, 0);
+
+  // 2. Past holdoff, but transcript is partial echo of lastSpokenText -> dropped by isTextEcho
+  mockTts.lastEndedAt = Date.now() - 500;
+  instances[0].onresult({
+    resultIndex: 1,
+    results: [
+      { isFinal: true, 0: { transcript: "xoay đầu rồng 90 độ" } },
+      { isFinal: true, 0: { transcript: "đầu rồng 25%" } },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(executed.length, 0);
+
+  // 3. Past holdoff and genuinely different command -> executes!
+  instances[0].onresult({
+    resultIndex: 2,
+    results: [
+      { isFinal: true, 0: { transcript: "xoay đầu rồng 90 độ" } },
+      { isFinal: true, 0: { transcript: "đầu rồng 25%" } },
+      { isFinal: true, 0: { transcript: "xoay đầu rồng 90 độ" } },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(executed.length, 1);
+  assert.equal(executed[0].type, "rotate");
+  voice.stopListening();
+});
+
+test("selectBestAlternative enforces rank penalty, exact-only rescue, number safety, and maxAlternatives cap", async () => {
+  // Rank 1 exact rescues empty/nonsense rank 0
+  const rescued = selectBestAlternative(["blah blah", "top view"], { replyLang: "en", continuous: false });
+  assert.equal(rescued.rank, 1);
+  assert.equal(rescued.exact, true);
+  assert.equal(rescued.plan.actions[0].type, "top_view");
+
+  // Continuous caps at 2 alternatives (rank 2 ignored), push-to-talk uses up to 3
+  const capped = selectBestAlternative(["alpha beta", "gamma delta", "top view"], { continuous: true });
+  assert.equal(capped.plan, null);
+  const fullPtt = selectBestAlternative(["alpha beta", "gamma delta", "top view"], { continuous: false });
+  assert.equal(fullPtt.rank, 2);
+  assert.equal(fullPtt.plan.actions[0].type, "top_view");
+
+  // Reject fuzzy-only alternatives in rank > 0
+  const fuzzyAlt = selectBestAlternative(["random text", "enlarg dragon head"], { continuous: false });
+  assert.equal(fuzzyAlt.plan, null);
+
+  // Contradicting numbers in rank > 0 never override rank 0 number
+  const numSafe = selectBestAlternative(["xoay 90 gì đó", "xoay 19 độ"], { replyLang: "vi", continuous: false });
+  assert.equal(numSafe.rank, 0);
+  assert.equal(numSafe.plan.actions[0].amount, 90);
+
+  // Verify SpeechRecognition.maxAlternatives configuration per mode
+  const instances = [];
+  const voice = createVoiceSession({
+    sceneHost: { async performVoiceAction() {} },
+    ui: makeUiStub(),
+    SpeechRecognitionCtor: createFakeSpeechRecognitionClass(instances),
+    speakFn: () => {},
+  });
+  voice.startListening(false);
+  assert.equal(instances[0].maxAlternatives, 3);
+  voice.stopListening();
+  voice.startListening(true);
+  assert.equal(instances[1].maxAlternatives, 2);
+  voice.stopListening();
+});
+
+test("canEarlyCommitInterim blocks bare trailing numbers and compound prefixes; numeric interims require 2 frames", async () => {
+  assert.equal(canEarlyCommitInterim("rotate 90"), false);
+  assert.equal(canEarlyCommitInterim("xoay 30"), false);
+  assert.equal(canEarlyCommitInterim("rotate 90 degrees"), true);
+  assert.equal(canEarlyCommitInterim("xoay 30 độ"), true);
+  assert.equal(canEarlyCommitInterim("place bridge"), false);
+  assert.equal(canEarlyCommitInterim("chon mat"), false);
+  assert.equal(canEarlyCommitInterim("chon tru"), false);
+  assert.equal(canEarlyCommitInterim("place bridge deck 2"), true);
+
+  const executed = [];
+  const instances = [];
+  const voice = createVoiceSession({
+    sceneHost: {
+      async performVoiceAction(a) {
+        executed.push(a);
+      },
+    },
+    ui: makeUiStub(),
+    SpeechRecognitionCtor: createFakeSpeechRecognitionClass(instances),
+    earlyCommitMs: 15,
+    speakFn: () => {},
+  });
+
+  voice.startListening(true);
+  // 1st numeric interim should wait for 2nd consecutive confirmation
+  instances[0].onresult({
+    resultIndex: 0,
+    results: [{ isFinal: false, 0: { transcript: "rotate 90 degrees" } }],
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(executed.length, 0);
+
+  // 2nd consecutive matching interim confirms and triggers early-commit
+  instances[0].onresult({
+    resultIndex: 0,
+    results: [{ isFinal: false, 0: { transcript: "rotate 90 degrees" } }],
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(executed.length, 1);
+  assert.equal(executed[0].type, "rotate");
+  assert.equal(executed[0].amount, 90);
   voice.stopListening();
 });

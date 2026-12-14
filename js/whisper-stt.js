@@ -19,7 +19,62 @@ const WHISPER_HALLUCINATIONS = new Set([
   "sub by",
 ]);
 
+const FIR_TAPS = 49;
+const FIR_BETA = 8.0;
+const FIR_CUTOFF_HZ = 7100;
+const firKernelCache = new Map();
+
+function besselI0(x) {
+  let sum = 1.0;
+  let term = 1.0;
+  const halfX = x * 0.5;
+  for (let k = 1; k <= 20; k++) {
+    term *= (halfX / k) * (halfX / k);
+    sum += term;
+    if (term < sum * 1e-12) break;
+  }
+  return sum;
+}
+
+function getAntiAliasKernel(sourceSampleRate) {
+  const key = Math.round(sourceSampleRate);
+  if (firKernelCache.has(key)) return firKernelCache.get(key);
+  const taps = FIR_TAPS;
+  const half = (taps - 1) / 2;
+  const fc = Math.min(0.45, FIR_CUTOFF_HZ / sourceSampleRate);
+  const denom = besselI0(FIR_BETA);
+  const kernel = new Float32Array(taps);
+  let sum = 0;
+  for (let k = 0; k < taps; k++) {
+    const n = k - half;
+    const sinc = n === 0 ? 2 * fc : Math.sin(2 * Math.PI * fc * n) / (Math.PI * n);
+    const ratio = n / half;
+    const win = besselI0(FIR_BETA * Math.sqrt(Math.max(0, 1 - ratio * ratio))) / denom;
+    const val = sinc * win;
+    kernel[k] = val;
+    sum += val;
+  }
+  for (let k = 0; k < taps; k++) kernel[k] /= sum;
+  firKernelCache.set(key, kernel);
+  return kernel;
+}
+
+function sampleFilteredAt(samples, centerIdx, kernel) {
+  const half = (kernel.length - 1) >> 1;
+  const maxIdx = samples.length - 1;
+  let acc = 0;
+  for (let k = 0; k < kernel.length; k++) {
+    let idx = centerIdx + k - half;
+    if (idx < 0) idx = 0;
+    else if (idx > maxIdx) idx = maxIdx;
+    acc += samples[idx] * kernel[k];
+  }
+  return acc;
+}
+
 /**
+ * Resamples audio to 16kHz using a cached 49-tap Kaiser-windowed sinc FIR anti-aliasing
+ * low-pass filter when downsampling from >16kHz.
  * @param {Float32Array} samples
  * @param {number} sourceSampleRate
  * @returns {Float32Array}
@@ -32,12 +87,23 @@ export function resampleTo16k(samples, sourceSampleRate) {
   const ratio = sourceSampleRate / TARGET_SAMPLE_RATE;
   const outLen = Math.max(1, Math.round(samples.length / ratio));
   const out = new Float32Array(outLen);
+  const kernel = sourceSampleRate > TARGET_SAMPLE_RATE ? getAntiAliasKernel(sourceSampleRate) : null;
   for (let i = 0; i < outLen; i++) {
     const srcIdx = i * ratio;
-    const i0 = Math.floor(srcIdx);
+    const i0 = Math.min(samples.length - 1, Math.floor(srcIdx));
     const i1 = Math.min(samples.length - 1, i0 + 1);
     const frac = srcIdx - i0;
-    out[i] = samples[i0] + (samples[i1] - samples[i0]) * frac;
+    if (kernel) {
+      const v0 = sampleFilteredAt(samples, i0, kernel);
+      if (frac === 0 || i1 === i0) {
+        out[i] = v0;
+      } else {
+        const v1 = sampleFilteredAt(samples, i1, kernel);
+        out[i] = v0 + (v1 - v0) * frac;
+      }
+    } else {
+      out[i] = samples[i0] + (samples[i1] - samples[i0]) * frac;
+    }
   }
   return out;
 }
@@ -103,12 +169,16 @@ export class VoiceActivitySegmenter {
     this.thresholdRms = opts.thresholdRms ?? 0.015;
     this.minSpeechMs = opts.minSpeechMs ?? 250;
     this.silenceEndMs = opts.silenceEndMs ?? 550;
+    this.dynamicSilence = opts.dynamicSilence ?? false;
+    this.shortSilenceEndMs = opts.shortSilenceEndMs ?? 380;
+    this.longSilenceEndMs = opts.longSilenceEndMs ?? 750;
     this.maxUtteranceMs = opts.maxUtteranceMs ?? 7000;
     this.preRollMs = opts.preRollMs ?? 300;
     this.adaptive = opts.adaptive ?? true;
     this.noiseMultiplier = opts.noiseMultiplier ?? 2.6;
     this.maxThresholdRms = opts.maxThresholdRms ?? 0.06;
     this.noiseFloor = 0;
+    this.lastVoicedRatio = 0;
     this.reset({ resetNoise: true });
   }
 
@@ -177,7 +247,13 @@ export class VoiceActivitySegmenter {
 
     const totalMs = this.speechSamples * msPerSample;
     const silenceMs = this.silenceSamples * msPerSample;
-    if (silenceMs >= this.silenceEndMs || totalMs >= this.maxUtteranceMs) {
+    let effectiveSilenceEndMs = this.silenceEndMs;
+    if (this.dynamicSilence) {
+      const voicedMs = this.voicedSamples * msPerSample;
+      if (voicedMs < 600) effectiveSilenceEndMs = Math.min(this.silenceEndMs, this.shortSilenceEndMs);
+      else if (voicedMs >= 1500) effectiveSilenceEndMs = Math.max(this.silenceEndMs, this.longSilenceEndMs);
+    }
+    if (silenceMs >= effectiveSilenceEndMs || totalMs >= this.maxUtteranceMs) {
       return this._emitIfLongEnough();
     }
     return null;
@@ -191,6 +267,7 @@ export class VoiceActivitySegmenter {
 
   _emitIfLongEnough() {
     const activeMs = this.voicedSamples * (1000 / this.sampleRate);
+    this.lastVoicedRatio = this.speechSamples > 0 ? this.voicedSamples / this.speechSamples : 0;
     const audio = activeMs >= this.minSpeechMs ? concatFloat32(this.speechChunks) : null;
     this.reset();
     return audio;
@@ -216,6 +293,71 @@ export function cleanWhisperTranscript(raw) {
     .trim();
   if (!normalized || WHISPER_HALLUCINATIONS.has(normalized)) return "";
   return cleaned;
+}
+
+/**
+ * Estimates LZ77-style string compression ratio (>= 2.4 indicates repetitive hallucination loops).
+ * @param {string} text
+ * @returns {number}
+ */
+export function computeCompressionRatio(text) {
+  const s = String(text || "").trim().toLowerCase();
+  if (s.length < 12) return 1.0;
+  let pos = 0;
+  let tokens = 0;
+  while (pos < s.length) {
+    const winStart = Math.max(0, pos - 128);
+    let bestLen = 0;
+    if (pos > 0) {
+      const maxLen = Math.min(32, s.length - pos);
+      for (let len = maxLen; len >= 3; len--) {
+        const sub = s.slice(pos, pos + len);
+        if (s.lastIndexOf(sub, pos - 1) >= winStart) {
+          bestLen = len;
+          break;
+        }
+      }
+    }
+    if (bestLen >= 3) {
+      pos += bestLen;
+      tokens += 2;
+    } else {
+      pos += 1;
+      tokens += 1;
+    }
+  }
+  return s.length / Math.max(1, tokens);
+}
+
+/**
+ * Metric-based Whisper hallucination rejection (compression ratio, token density, repetition, VAD ratio).
+ * @param {string} text
+ * @param {{ durationMs?: number, voicedRatio?: number, minVoicedRatio?: number, maxTokensPerSec?: number }} [meta]
+ * @returns {boolean}
+ */
+export function isLikelyHallucination(text, meta = {}) {
+  const cleaned = cleanWhisperTranscript(text);
+  if (!cleaned) return true;
+  if (computeCompressionRatio(cleaned) > 2.4) return true;
+
+  const words = cleaned.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length >= 6) {
+    // Reject obvious 1-2 word loops ("thank you thank you thank you")
+    if (/(?:^| )([a-z0-9\u00c0-\u024f]+(?: [a-z0-9\u00c0-\u024f]+)?)(?: \1){2,}(?: |$)/i.test(cleaned)) {
+      return true;
+    }
+  }
+  const durationMs = Number(meta.durationMs || 0);
+  if (durationMs > 0 && words.length >= 8) {
+    const effectiveSec = Math.max(0.5, durationMs / 1000);
+    const maxRate = meta.maxTokensPerSec ?? 10;
+    if (words.length / effectiveSec > maxRate) return true;
+  }
+  if (typeof meta.voicedRatio === "number") {
+    const minRatio = meta.minVoicedRatio ?? 0.15;
+    if (meta.voicedRatio < minRatio) return true;
+  }
+  return false;
 }
 
 /**
@@ -248,7 +390,10 @@ export function createWhisperStt(opts = {}) {
   let sinkNode = null;
   let lastLevelAt = 0;
   let queue = Promise.resolve();
-  const segmenter = new VoiceActivitySegmenter(opts.vadOptions);
+  const segmenter = new VoiceActivitySegmenter({
+    dynamicSilence: true,
+    ...(opts.vadOptions || {}),
+  });
 
   function resetWorker() {
     if (worker) {
@@ -305,7 +450,7 @@ export function createWhisperStt(opts = {}) {
   function transcribeAudio(pcm16k, lang = currentLang) {
     const w = ensureWorker(lang);
     const id = nextId++;
-    const normalized = normalizeUtterance(pcm16k);
+    const normalized = normalizeUtterance(pcm16k, { maxGain: 2.0 });
     return new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject });
       w.postMessage({ type: "transcribe", id, lang, audio: normalized }, [normalized.buffer]);
@@ -315,6 +460,9 @@ export function createWhisperStt(opts = {}) {
   function teardownAudio() {
     running = false;
     segmenter.reset({ resetNoise: true });
+    if (procNode?.port) {
+      try { procNode.port.onmessage = null; } catch {}
+    }
     try { procNode?.disconnect(); } catch {}
     try { sourceNode?.disconnect(); } catch {}
     try { sinkNode?.disconnect(); } catch {}
@@ -333,12 +481,15 @@ export function createWhisperStt(opts = {}) {
     callbacks.onMicActive?.(false);
   }
 
-  function runTranscriptionTask(utterance, langAtEmit, { finishAfter = false } = {}) {
+  function runTranscriptionTask(utterance, langAtEmit, { finishAfter = false, voicedRatio = undefined } = {}) {
+    const durationMs = Math.round((utterance.length / TARGET_SAMPLE_RATE) * 1000);
     queue = queue.then(async () => {
       callbacks.onTranscribing?.(true);
       try {
         const text = await transcribeAudio(utterance, langAtEmit);
-        if (text) callbacks.onTranscript?.(text);
+        if (text && !isLikelyHallucination(text, { durationMs, voicedRatio })) {
+          callbacks.onTranscript?.(text);
+        }
       } catch (err) {
         callbacks.onError?.(err);
       } finally {
@@ -372,7 +523,7 @@ export function createWhisperStt(opts = {}) {
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
-          autoGainControl: true,
+          autoGainControl: false,
         },
       });
       if (!running) {
@@ -380,20 +531,22 @@ export function createWhisperStt(opts = {}) {
         return;
       }
 
-      audioCtx = new AudioContextCtor();
+      try {
+        audioCtx = new AudioContextCtor({ sampleRate: TARGET_SAMPLE_RATE });
+      } catch {
+        audioCtx = new AudioContextCtor();
+      }
       if (audioCtx.state === "suspended" && typeof audioCtx.resume === "function") {
         await audioCtx.resume();
       }
 
       sourceNode = audioCtx.createMediaStreamSource(stream);
-      procNode = audioCtx.createScriptProcessor(4096, 1, 1);
       sinkNode = audioCtx.createGain();
       sinkNode.gain.value = 0;
 
-      procNode.onaudioprocess = (e) => {
-        if (!running) return;
-        const input = e.inputBuffer.getChannelData(0);
-        const pcm16k = resampleTo16k(input, audioCtx.sampleRate);
+      const handlePcmFrame = (inputSamples) => {
+        if (!running || !inputSamples || inputSamples.length === 0) return;
+        const pcm16k = resampleTo16k(inputSamples, audioCtx.sampleRate);
         const muted = Boolean(callbacks.isMuted?.());
         const now = Date.now();
         if (now - lastLevelAt >= 65) {
@@ -410,9 +563,36 @@ export function createWhisperStt(opts = {}) {
 
         if (utterance) {
           const langAtEmit = currentLang;
-          runTranscriptionTask(utterance, langAtEmit);
+          runTranscriptionTask(utterance, langAtEmit, { voicedRatio: segmenter.lastVoicedRatio });
         }
       };
+
+      const WorkletCtor = typeof AudioWorkletNode === "function" ? AudioWorkletNode : null;
+      if (WorkletCtor && audioCtx.audioWorklet && typeof audioCtx.audioWorklet.addModule === "function") {
+        try {
+          await audioCtx.audioWorklet.addModule(new URL("./pcm-worklet.js", import.meta.url).href);
+          if (!running) {
+            teardownAudio();
+            return;
+          }
+          const chunkSamples = Math.max(512, Math.round(audioCtx.sampleRate * 0.032));
+          procNode = new WorkletCtor(audioCtx, "pcm-capture-processor", {
+            processorOptions: { chunkSamples },
+          });
+          procNode.port.onmessage = (e) => {
+            if (e.data instanceof Float32Array) handlePcmFrame(e.data);
+          };
+        } catch {
+          procNode = null;
+        }
+      }
+
+      if (!procNode) {
+        procNode = audioCtx.createScriptProcessor(4096, 1, 1);
+        procNode.onaudioprocess = (e) => {
+          handlePcmFrame(e.inputBuffer.getChannelData(0));
+        };
+      }
 
       sourceNode.connect(procNode);
       procNode.connect(sinkNode);
@@ -450,7 +630,10 @@ export function createWhisperStt(opts = {}) {
       callbacks.onEnd?.();
       return false;
     }
-    runTranscriptionTask(flushed, langAtEmit, { finishAfter: true });
+    runTranscriptionTask(flushed, langAtEmit, {
+      finishAfter: true,
+      voicedRatio: segmenter.lastVoicedRatio,
+    });
     return true;
   }
 

@@ -53,6 +53,8 @@ export function createVietnameseTts(opts = {}) {
   let activeAudio = null;
   let activeAbort = null;
   let speechGuardTimer = null;
+  let lastEndedAt = 0;
+  let lastSpokenText = "";
   const voicesByLang = { vi: null, en: null };
 
   function pickVoices() {
@@ -109,6 +111,7 @@ export function createVietnameseTts(opts = {}) {
     try {
       speechSynth?.cancel?.();
     } catch {}
+    if (speaking) lastEndedAt = Date.now();
     speaking = false;
   }
 
@@ -133,6 +136,7 @@ export function createVietnameseTts(opts = {}) {
       speaking = true;
       const done = () => {
         clearSpeechGuard();
+        if (speaking) lastEndedAt = Date.now();
         speaking = false;
       };
       u.onend = done;
@@ -163,6 +167,7 @@ export function createVietnameseTts(opts = {}) {
         settled = true;
         clearSpeechGuard();
         if (activeAudio === audio) activeAudio = null;
+        if (speaking) lastEndedAt = Date.now();
         speaking = false;
         resolve(ok);
       };
@@ -189,6 +194,7 @@ export function createVietnameseTts(opts = {}) {
     const clean = String(text || "").trim();
     if (!clean) return false;
     stop();
+    lastSpokenText = clean;
 
     const effectiveLang =
       speakOpts.lang === "en" ? "en" : speakOpts.lang === "vi" ? "vi" : defaultLang;
@@ -242,6 +248,12 @@ export function createVietnameseTts(opts = {}) {
     stop,
     get isSpeaking() {
       return speaking;
+    },
+    get lastEndedAt() {
+      return lastEndedAt;
+    },
+    get lastSpokenText() {
+      return lastSpokenText;
     },
     get cacheSize() {
       return cache.size;
